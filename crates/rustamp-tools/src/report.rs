@@ -491,6 +491,8 @@ mod tests {
             ..ReportFile::default()
         };
         assert_eq!(file.label(), "cancion.mp3");
-        assert_eq!(file.absolute(Path::new("/m")).display().to_string(), "/m/sub/cancion.mp3");
+        // Comparar como rutas (por componentes) para que pase también en
+        // Windows, donde join usa la barra invertida como separador.
+        assert_eq!(file.absolute(Path::new("/m")), Path::new("/m/sub/cancion.mp3"));
     }
 }
