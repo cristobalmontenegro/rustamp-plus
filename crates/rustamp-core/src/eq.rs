@@ -59,39 +59,116 @@ pub struct EqualizerPreset {
 }
 
 impl EqualizerPreset {
+    fn new(name: &str, preamp_db: f32, bands_db: [f32; EQ_BAND_COUNT]) -> Self {
+        Self { name: name.into(), preamp_db, bands_db }
+    }
+
+    /// Presets incluidos (curvas propias, en el espíritu de los de Winamp).
+    /// Bandas: 70, 180, 320, 600 Hz, 1, 3, 6, 12, 14, 16 kHz.
     pub fn builtin_presets() -> Vec<Self> {
         vec![
-            Self {
-                name: "Flat".into(),
-                preamp_db: 0.0,
-                bands_db: [0.0; EQ_BAND_COUNT],
-            },
-            Self {
-                name: "Rock".into(),
-                preamp_db: 0.0,
-                bands_db: [4.0, 3.0, 2.0, 0.0, -1.0, 0.0, 2.0, 3.0, 4.0, 4.0],
-            },
-            Self {
-                name: "Pop".into(),
-                preamp_db: 0.0,
-                bands_db: [-1.0, 2.0, 4.0, 4.0, 2.0, 0.0, -1.0, -1.0, -1.0, -1.0],
-            },
-            Self {
-                name: "Classical".into(),
-                preamp_db: 0.0,
-                bands_db: [4.0, 3.0, 2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 3.0, 4.0],
-            },
-            Self {
-                name: "Dance".into(),
-                preamp_db: 0.0,
-                bands_db: [6.0, 4.0, 2.0, 0.0, 0.0, -2.0, -3.0, -3.0, 0.0, 0.0],
-            },
+            Self::new("Flat", 0.0, [0.0; EQ_BAND_COUNT]),
+            Self::new("Rock", -2.0, [4.5, 3.0, -1.5, -3.0, -1.0, 1.5, 4.0, 5.0, 5.0, 5.0]),
+            Self::new("Pop", -1.0, [-1.0, 2.0, 3.5, 4.0, 2.5, 0.0, -1.0, -1.5, -1.5, -1.5]),
+            Self::new("Classical", 0.0, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -4.0, -4.0, -4.0, -6.0]),
+            Self::new("Dance", -2.0, [6.0, 5.0, 2.0, 0.0, 0.0, -3.0, -4.0, -4.0, 0.0, 0.0]),
+            Self::new("Club", -1.0, [0.0, 0.0, 4.0, 3.0, 3.0, 3.0, 2.0, 0.0, 0.0, 0.0]),
+            Self::new("Party", -2.0, [4.5, 4.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.5, 4.5]),
+            Self::new("Reggae", 0.0, [0.0, 0.0, -0.5, -3.5, 0.0, 3.5, 3.5, 0.0, 0.0, 0.0]),
+            Self::new("Ska", -2.0, [-1.5, -3.0, -2.5, 0.0, 2.5, 3.5, 5.0, 5.5, 6.0, 5.5]),
+            Self::new("Soft", -3.0, [3.0, 1.0, -1.0, -2.0, -1.0, 2.5, 5.0, 6.0, 6.5, 7.0]),
+            Self::new("Soft Rock", -1.0, [2.5, 2.5, 1.5, -0.5, -2.5, -3.0, -2.0, -0.5, 1.5, 5.0]),
+            Self::new("Techno", -2.0, [5.0, 3.5, 0.0, -3.0, -2.5, 0.0, 5.0, 5.5, 5.5, 5.0]),
+            Self::new("Full Bass", -4.0, [6.0, 6.0, 6.0, 3.5, 1.0, -3.0, -6.0, -7.0, -7.5, -7.5]),
+            Self::new("Full Treble", -5.0, [-6.0, -6.0, -6.0, -2.5, 1.5, 6.0, 9.0, 9.0, 9.0, 9.5]),
+            Self::new("Bass & Treble", -3.0, [4.5, 3.5, 0.0, -4.5, -3.0, 1.0, 5.0, 7.0, 7.5, 7.5]),
+            Self::new("Headphones", -4.0, [3.0, 7.0, 3.5, -2.0, -1.5, 1.0, 3.0, 6.0, 8.0, 9.0]),
+            Self::new("Large Hall", -2.0, [6.0, 6.0, 3.5, 3.5, 0.0, -3.0, -3.0, -3.0, 0.0, 0.0]),
+            Self::new("Live", -1.0, [-3.0, 0.0, 2.5, 3.0, 3.0, 3.0, 2.5, 1.5, 1.5, 1.5]),
         ]
     }
 
+    /// Busca un preset por nombre (primero los del usuario).
+    pub fn find(name: &str, user: &[Self]) -> Option<Self> {
+        user.iter()
+            .find(|p| p.name == name)
+            .cloned()
+            .or_else(|| Self::builtin_presets().into_iter().find(|p| p.name == name))
+    }
+
+    pub fn from_equalizer(name: &str, eq: &Equalizer) -> Self {
+        Self::new(name, eq.preamp_db, eq.bands_db)
+    }
+
     pub fn apply_to(&self, eq: &mut Equalizer) {
-        eq.preamp_db = self.preamp_db;
-        eq.bands_db = self.bands_db;
+        eq.preamp_db = self.preamp_db.clamp(-12.0, 12.0);
+        for (dst, src) in eq.bands_db.iter_mut().zip(self.bands_db) {
+            *dst = src.clamp(-12.0, 12.0);
+        }
+    }
+}
+
+/// Presets guardados por el usuario (`eq_presets.json`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UserEqPresets {
+    pub presets: Vec<EqualizerPreset>,
+}
+
+impl PartialEq for EqualizerPreset {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && self.preamp_db == other.preamp_db && self.bands_db == other.bands_db
+    }
+}
+
+impl UserEqPresets {
+    pub fn path() -> std::path::PathBuf {
+        crate::config::AppConfig::config_dir().join("eq_presets.json")
+    }
+
+    pub fn load() -> Self {
+        Self::load_from(&Self::path())
+    }
+
+    pub fn load_from(path: &std::path::Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        self.save_to(&Self::path())
+    }
+
+    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let text = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        crate::session::write_atomic(path, text.as_bytes())
+    }
+
+    /// Guarda (o reemplaza, si ya existe con ese nombre) un preset del
+    /// usuario. Un nombre igual al de un preset incluido se distingue con
+    /// " (mío)". Devuelve el nombre final.
+    pub fn upsert(&mut self, name: &str, eq: &Equalizer) -> String {
+        let mut name = name.trim().to_string();
+        if name.is_empty() {
+            name = format!("Preset {}", self.presets.len() + 1);
+        }
+        if EqualizerPreset::builtin_presets().iter().any(|p| p.name == name) {
+            name = format!("{name} (mío)");
+        }
+        let preset = EqualizerPreset::from_equalizer(&name, eq);
+        match self.presets.iter_mut().find(|p| p.name == name) {
+            Some(existing) => *existing = preset,
+            None => self.presets.push(preset),
+        }
+        name
+    }
+
+    pub fn remove(&mut self, name: &str) -> bool {
+        let before = self.presets.len();
+        self.presets.retain(|p| p.name != name);
+        self.presets.len() != before
     }
 }
 
@@ -112,5 +189,42 @@ mod tests {
             .find(|p| p.name == "Flat")
             .unwrap();
         assert!(flat.bands_db.iter().all(|&g| g == 0.0));
+    }
+
+    #[test]
+    fn builtin_presets_are_unique_and_in_range() {
+        let all = EqualizerPreset::builtin_presets();
+        assert_eq!(all.len(), 18);
+        let mut names: Vec<_> = all.iter().map(|p| p.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), all.len());
+        for p in &all {
+            assert!(p.bands_db.iter().chain([&p.preamp_db]).all(|g| g.abs() <= 12.0), "{}", p.name);
+        }
+    }
+
+    #[test]
+    fn user_presets_save_replace_delete_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("eq_presets.json");
+        let mut user = UserEqPresets::default();
+        let mut eq = Equalizer::default();
+        eq.bands_db[0] = 5.0;
+        assert_eq!(user.upsert("Mi bajo", &eq), "Mi bajo");
+        eq.bands_db[0] = 7.0;
+        assert_eq!(user.upsert("Mi bajo", &eq), "Mi bajo");
+        assert_eq!(user.presets.len(), 1);
+        assert_eq!(user.presets[0].bands_db[0], 7.0);
+        assert_eq!(user.upsert("Rock", &eq), "Rock (mío)");
+        user.save_to(&path).unwrap();
+        let loaded = UserEqPresets::load_from(&path);
+        assert_eq!(loaded, user);
+        assert_eq!(EqualizerPreset::find("Mi bajo", &loaded.presets).unwrap().bands_db[0], 7.0);
+        assert!(EqualizerPreset::find("Techno", &loaded.presets).is_some());
+        let mut loaded = loaded;
+        assert!(loaded.remove("Mi bajo"));
+        assert!(!loaded.remove("Mi bajo"));
+        assert_eq!(loaded.presets.len(), 1);
     }
 }

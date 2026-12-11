@@ -214,6 +214,28 @@ struct WinState {
     windowshade: bool,
 }
 
+/// Entrada del menú de presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PresetItem {
+    Builtin(usize),
+    User(usize),
+    DeleteUser(usize),
+    Save,
+}
+
+/// Menú emergente de presets del EQ (ventana propia, sin bordes).
+struct PresetPopup {
+    window: Arc<Window>,
+    surface: WindowSurface,
+    /// Escribiendo el nombre para "Guardar actual como…".
+    naming: Option<String>,
+    /// Preset del usuario pendiente de confirmar borrado.
+    confirm_delete: Option<usize>,
+    hover: Option<PresetItem>,
+    /// Ya recibió el foco (para cerrarlo al perderlo).
+    focused: bool,
+}
+
 struct WindowSurface {
     window: Arc<Window>,
     _context: Context<Arc<Window>>,
@@ -284,6 +306,10 @@ pub struct RustampApp {
     resume_track: Option<(String, u64)>,
     /// Preset de EQ elegido por última vez.
     eq_preset: Option<String>,
+    /// Presets de EQ guardados por el usuario.
+    user_presets: rustamp_core::UserEqPresets,
+    /// Menú desplegable de presets (ventana emergente).
+    preset_popup: Option<PresetPopup>,
     /// Última copia guardada de config.toml / playlists.json (texto).
     config_saved_text: String,
     library_saved_text: String,
@@ -417,6 +443,8 @@ impl RustampApp {
             restore_visible: None,
             resume_track: None,
             eq_preset: None,
+            user_presets: rustamp_core::UserEqPresets::load(),
+            preset_popup: None,
             config_saved_text: String::new(),
             library_saved_text: String::new(),
             dirty_mix: true,
@@ -520,8 +548,8 @@ impl RustampApp {
         } else {
             0
         };
-        self.audio.send(PlayerCommand::SetCrossfadeMs(crossfade));
         self.audio.send(PlayerCommand::SetEqualizer(eq));
+        self.audio.send(PlayerCommand::SetCrossfadeMs(crossfade));
 
         if !session.windows.is_empty() {
             let mut visible = Vec::new();
@@ -2628,11 +2656,13 @@ impl RustampApp {
             SliderDrag::EqBand(index) => {
                 let db = self.theme.eq_db_from_y(y, scale);
                 self.state.equalizer.write().set_band_db(index, db);
+                self.eq_preset = None;
                 self.dirty_eq = true;
             }
             SliderDrag::EqPreamp => {
                 let db = self.theme.eq_db_from_y(y, scale);
                 self.state.equalizer.write().preamp_db = db.clamp(-12.0, 12.0);
+                self.eq_preset = None;
                 self.dirty_eq = true;
             }
             SliderDrag::UiScale => {
@@ -2960,6 +2990,9 @@ impl RustampApp {
             "reverse": self.reverse_enabled,
             "theme": self.state.config.read().theme.clone(),
             "settings_tab": self.settings_tab,
+            "eq_preset": self.eq_preset,
+            "preset_menu_open": self.preset_popup.is_some(),
+            "user_presets": self.user_presets.presets.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
         })
     }
 
@@ -2971,6 +3004,44 @@ impl RustampApp {
         dev_trace!(target: "rustamp_ui", ?cmd, "execute dev command");
         match cmd {
             DevCommand::Ping => DevResponse::ok("pong"),
+            DevCommand::PresetClick { x, y } => {
+                if self.preset_popup.is_none() {
+                    return DevResponse::err("preset menu not open");
+                }
+                match self.preset_item_at(x, y) {
+                    Some(item) => {
+                        self.preset_popup_click(item);
+                        DevResponse::ok(format!("{item:?}"))
+                    }
+                    None => DevResponse::err("no item there"),
+                }
+            }
+            DevCommand::PresetKey { text, key } => {
+                let Some(name) = self.preset_popup.as_ref().and_then(|p| p.naming.clone()) else {
+                    return DevResponse::err("not naming");
+                };
+                match key.as_str() {
+                    "enter" => {
+                        let eq = *self.state.equalizer.read();
+                        let saved = self.user_presets.upsert(&name, &eq);
+                        self.save_user_presets();
+                        self.eq_preset = Some(saved.clone());
+                        self.resize_preset_popup(None);
+                        DevResponse::ok(saved)
+                    }
+                    "escape" => {
+                        self.resize_preset_popup(None);
+                        DevResponse::ok("cancel")
+                    }
+                    _ => {
+                        if let Some(p) = self.preset_popup.as_mut() {
+                            p.naming = Some(format!("{name}{text}"));
+                            p.window.request_redraw();
+                        }
+                        DevResponse::ok("typed")
+                    }
+                }
+            }
             DevCommand::Quit => {
                 self.request_quit(event_loop);
                 DevResponse::ok("bye")
@@ -3525,6 +3596,7 @@ impl RustampApp {
                 self.slider_drag = Some(SliderDrag::EqPreamp);
                 self.apply_slider_at(SliderDrag::EqPreamp, x, y);
             }
+            SkinButton::EqPresets => self.open_preset_popup(event_loop),
             SkinButton::EqOn => {
                 let enabled = !self.state.equalizer.read().enabled;
                 self.state.equalizer.write().enabled = enabled;
@@ -4716,6 +4788,10 @@ impl ApplicationHandler<UiAction> for RustampApp {
         event: WindowEvent,
     ) {
         self.poll_dev_commands(event_loop);
+        if self.preset_popup.as_ref().is_some_and(|p| p.window.id() == window_id) {
+            self.preset_popup_event(event);
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => {
                 // Aux windows: hide. Main / OS close of any window: quit app.
@@ -5070,5 +5146,392 @@ pub fn run<F, G>(
     if let Err(err) = event_loop.run_app(&mut app) {
         tracing::error!(target: "rustamp_ui", error = %err, "event loop failed");
         panic!("run app: {err}");
+    }
+}
+
+
+// ── Presets del ecualizador ───────────────────────────────────────────
+
+const PRESET_COLS: usize = 2;
+
+impl RustampApp {
+    /// Rectángulos (x, y, w, h en px) de cada entrada del menú y tamaño total.
+    fn preset_popup_layout(
+        &self,
+        scale: u32,
+        naming: bool,
+    ) -> (u32, u32, Vec<((u32, u32, u32, u32), PresetItem)>, [u32; 4]) {
+        let sp = |v: u32| Self::sp(v, scale);
+        let pad = sp(6);
+        let row_h = sp(16);
+        let col_w = sp(112);
+        let w = pad * 2 + col_w * PRESET_COLS as u32;
+        let builtin = rustamp_core::EqualizerPreset::builtin_presets().len();
+        let rows = builtin.div_ceil(PRESET_COLS) as u32;
+        let mut items = Vec::new();
+        let header_h = sp(14);
+        let y0 = pad + header_h;
+        for i in 0..builtin {
+            let col = i as u32 / rows;
+            let row = i as u32 % rows;
+            items.push(((pad + col * col_w, y0 + row * row_h, col_w, row_h), PresetItem::Builtin(i)));
+        }
+        let mut y = y0 + rows * row_h + sp(4);
+        let div1 = y;
+        y += sp(4);
+        let user_header = y;
+        y += header_h;
+        let del_w = sp(18);
+        for (i, _) in self.user_presets.presets.iter().enumerate() {
+            let full = w - pad * 2;
+            items.push(((pad, y, full - del_w, row_h), PresetItem::User(i)));
+            items.push(((pad + full - del_w, y, del_w, row_h), PresetItem::DeleteUser(i)));
+            y += row_h;
+        }
+        if self.user_presets.presets.is_empty() {
+            y += row_h;
+        }
+        y += sp(4);
+        let div2 = y;
+        y += sp(4);
+        items.push(((pad, y, w - pad * 2, row_h), PresetItem::Save));
+        y += row_h;
+        if naming {
+            y += row_h + sp(14);
+        }
+        let h = y + pad;
+        (w, h, items, [div1, user_header, div2, y0])
+    }
+
+    fn open_preset_popup(&mut self, event_loop: &ActiveEventLoop) {
+        if self.preset_popup.take().is_some() {
+            return; // segundo clic en "Presets": cerrar
+        }
+        let scale = self.scale().max(1);
+        let (w, h, _, _) = self.preset_popup_layout(scale, false);
+        let eq_pos = self
+            .windows
+            .iter()
+            .find(|(_, ws)| ws.kind == WinKind::Eq)
+            .and_then(|(win, _)| win.inner_position().ok())
+            .unwrap_or(self.main_pos);
+        let x = eq_pos.x + self.cursor.x as i32 - Self::spi(20, scale);
+        let y = eq_pos.y + self.cursor.y as i32 + Self::spi(10, scale);
+        let monitors: Vec<(i32, i32, u32, u32)> = event_loop
+            .available_monitors()
+            .map(|m| (m.position().x, m.position().y, m.size().width, m.size().height))
+            .collect();
+        // Que quepa entero en la pantalla.
+        let (x, y) = match monitors
+            .iter()
+            .find(|m| x >= m.0 && x < m.0 + m.2 as i32 && y >= m.1 && y < m.1 + m.3 as i32)
+        {
+            Some(m) => (
+                x.min(m.0 + m.2 as i32 - w as i32).max(m.0),
+                y.min(m.1 + m.3 as i32 - h as i32).max(m.1),
+            ),
+            None => (x, y),
+        };
+        let mut attrs = Window::default_attributes()
+            .with_title("RustAMP presets")
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_inner_size(PhysicalSize::new(w, h))
+            .with_position(PhysicalPosition::new(x, y))
+            .with_window_level(winit::window::WindowLevel::AlwaysOnTop);
+        #[cfg(target_os = "linux")]
+        {
+            attrs = attrs.with_name("rustamp", "RustAMP");
+        }
+        attrs = Self::secondary_window_attrs(attrs);
+        let Ok(window) = event_loop.create_window(attrs) else {
+            self.status_message = "No se pudo abrir el menú de presets".into();
+            return;
+        };
+        let window = Arc::new(window);
+        let Ok(context) = Context::new(window.clone()) else { return };
+        let Ok(surface) = Surface::new(&context, window.clone()) else { return };
+        window.focus_window();
+        window.request_redraw();
+        self.preset_popup = Some(PresetPopup {
+            window: window.clone(),
+            surface: WindowSurface { window, _context: context, surface },
+            naming: None,
+            confirm_delete: None,
+            hover: None,
+            focused: false,
+        });
+    }
+
+    fn close_preset_popup(&mut self) {
+        self.preset_popup = None;
+        self.dirty_eq = true;
+    }
+
+    fn paint_preset_popup(&mut self) {
+        let scale = self.scale().max(1);
+        let Some(popup) = self.preset_popup.as_ref() else { return };
+        let naming = popup.naming.clone();
+        let confirm = popup.confirm_delete;
+        let hover = popup.hover;
+        let (w, h, items, [div1, user_header, div2, _]) =
+            self.preset_popup_layout(scale, naming.is_some());
+        let size = popup.window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        let style = self.theme.modal_style();
+        let mut img = RgbaImage::from_pixel(size.width, size.height, image::Rgba(style.panel));
+        style.paint_panel(&mut img, 0, 0, w.min(size.width), h.min(size.height), Some(style.accent));
+        let sp = |v: u32| Self::sp(v, scale);
+        let pad = sp(6);
+        style.draw_caption(&mut img, pad + sp(2), pad, "Presets", style.muted, scale);
+        let builtins = rustamp_core::EqualizerPreset::builtin_presets();
+        for (rect, item) in &items {
+            let (x, y, iw, ih) = *rect;
+            let (label, active): (String, bool) = match item {
+                PresetItem::Builtin(i) => {
+                    let name = builtins[*i].name.clone();
+                    let active = self.eq_preset.as_deref() == Some(name.as_str());
+                    (name, active)
+                }
+                PresetItem::User(i) => {
+                    let name = self.user_presets.presets[*i].name.clone();
+                    let active = self.eq_preset.as_deref() == Some(name.as_str());
+                    (name, active)
+                }
+                PresetItem::DeleteUser(i) => {
+                    (if confirm == Some(*i) { "?".into() } else { "x".into() }, false)
+                }
+                PresetItem::Save => ("+ Save current as...".into(), false),
+            };
+            if active || hover == Some(*item) {
+                style.paint_selected_row(&mut img, x, y, iw, ih);
+            }
+            let color = match item {
+                PresetItem::DeleteUser(i) if confirm == Some(*i) => style.danger,
+                PresetItem::DeleteUser(_) => style.muted,
+                PresetItem::Save => style.accent,
+                _ if active => style.accent,
+                _ => style.text,
+            };
+            style.draw_body(&mut img, x + sp(4), y + sp(2), &label, color, scale);
+        }
+        style.paint_divider(&mut img, pad, div1, w - pad * 2, sp(1).max(1));
+        style.draw_caption(&mut img, pad + sp(2), user_header, "My presets", style.muted, scale);
+        if self.user_presets.presets.is_empty() {
+            style.draw_caption(
+                &mut img,
+                pad + sp(6),
+                user_header + sp(16),
+                "(none yet)",
+                style.muted,
+                scale,
+            );
+        }
+        if let Some(c) = confirm {
+            if let Some(p) = self.user_presets.presets.get(c) {
+                let _ = p;
+            }
+        }
+        style.paint_divider(&mut img, pad, div2, w - pad * 2, sp(1).max(1));
+        if let Some(buffer) = naming {
+            let save_y = items
+                .iter()
+                .find(|(_, it)| *it == PresetItem::Save)
+                .map(|(r, _)| r.1 + r.3)
+                .unwrap_or(0);
+            let iy = save_y + sp(2);
+            style.paint_input(&mut img, pad, iy, w - pad * 2, sp(16));
+            style.draw_body(&mut img, pad + sp(4), iy + sp(2), &format!("{buffer}_"), style.text, scale);
+            style.draw_caption(
+                &mut img,
+                pad + sp(2),
+                iy + sp(18),
+                "Enter = save   Esc = cancel",
+                style.muted,
+                scale,
+            );
+        }
+        let pixels = rgba_to_softbuffer_pixels(&img);
+        let Some(popup) = self.preset_popup.as_mut() else { return };
+        if !Self::resize_surface(&mut popup.surface.surface, size, "preset_popup") {
+            return;
+        }
+        if let Ok(mut frame) = popup.surface.surface.buffer_mut() {
+            let n = frame.len().min(pixels.len());
+            frame[..n].copy_from_slice(&pixels[..n]);
+            let _ = frame.present();
+        }
+    }
+
+    fn preset_item_at(&self, x: i32, y: i32) -> Option<PresetItem> {
+        let scale = self.scale().max(1);
+        let naming = self.preset_popup.as_ref().is_some_and(|p| p.naming.is_some());
+        let (_, _, items, _) = self.preset_popup_layout(scale, naming);
+        items.into_iter().find_map(|((rx, ry, rw, rh), item)| {
+            let (rx, ry) = (rx as i32, ry as i32);
+            (x >= rx && x < rx + rw as i32 && y >= ry && y < ry + rh as i32).then_some(item)
+        })
+    }
+
+    /// Carga un preset (incluido o del usuario) en el EQ y lo enciende.
+    fn apply_eq_preset(&mut self, preset: rustamp_core::EqualizerPreset) {
+        let mut eq = *self.state.equalizer.read();
+        preset.apply_to(&mut eq);
+        eq.enabled = true;
+        self.state.config.write().eq_enabled = true;
+        self.audio.send(PlayerCommand::SetEqualizer(eq));
+        self.status_message = format!("EQ: {}", preset.name);
+        self.eq_preset = Some(preset.name);
+        self.dirty_eq = true;
+        self.dirty_main = true;
+    }
+
+    fn save_user_presets(&mut self) {
+        if let Err(err) = self.user_presets.save() {
+            self.status_message = format!("No se pudieron guardar los presets: {err}");
+        }
+    }
+
+    fn preset_popup_click(&mut self, item: PresetItem) {
+        match item {
+            PresetItem::Builtin(i) => {
+                if let Some(p) = rustamp_core::EqualizerPreset::builtin_presets().into_iter().nth(i) {
+                    self.apply_eq_preset(p);
+                }
+                self.close_preset_popup();
+            }
+            PresetItem::User(i) => {
+                if let Some(p) = self.user_presets.presets.get(i).cloned() {
+                    self.apply_eq_preset(p);
+                }
+                self.close_preset_popup();
+            }
+            PresetItem::DeleteUser(i) => {
+                let confirmed = self.preset_popup.as_ref().and_then(|p| p.confirm_delete) == Some(i);
+                if confirmed {
+                    if let Some(name) = self.user_presets.presets.get(i).map(|p| p.name.clone()) {
+                        self.user_presets.remove(&name);
+                        self.save_user_presets();
+                        if self.eq_preset.as_deref() == Some(name.as_str()) {
+                            self.eq_preset = None;
+                        }
+                        self.status_message = format!("Preset borrado: {name}");
+                    }
+                    self.resize_preset_popup(None);
+                } else if let Some(p) = self.preset_popup.as_mut() {
+                    // Primer clic: pedir confirmación (la "x" pasa a "?").
+                    p.confirm_delete = Some(i);
+                    self.status_message = "Clic otra vez en ? para borrar el preset".into();
+                    self.dirty_main = true;
+                }
+            }
+            PresetItem::Save => {
+                let suggestion = self.eq_preset.clone().filter(|n| {
+                    self.user_presets.presets.iter().any(|p| &p.name == n)
+                });
+                self.resize_preset_popup(Some(suggestion.unwrap_or_default()));
+            }
+        }
+    }
+
+    /// Cambia el modo (lista / escribiendo nombre) y ajusta el alto.
+    fn resize_preset_popup(&mut self, naming: Option<String>) {
+        let scale = self.scale().max(1);
+        let (w, h, _, _) = self.preset_popup_layout(scale, naming.is_some());
+        if let Some(p) = self.preset_popup.as_mut() {
+            p.naming = naming;
+            p.confirm_delete = None;
+            let _ = p.window.request_inner_size(PhysicalSize::new(w, h));
+            p.window.request_redraw();
+        }
+    }
+
+    fn preset_popup_event(&mut self, event: WindowEvent) {
+        match event {
+            WindowEvent::RedrawRequested => self.paint_preset_popup(),
+            WindowEvent::Resized(_) => {
+                if let Some(p) = self.preset_popup.as_ref() {
+                    p.window.request_redraw();
+                }
+            }
+            WindowEvent::Focused(true) => {
+                if let Some(p) = self.preset_popup.as_mut() {
+                    p.focused = true;
+                }
+            }
+            WindowEvent::Focused(false) => {
+                if self.preset_popup.as_ref().is_some_and(|p| p.focused) {
+                    self.close_preset_popup();
+                }
+            }
+            WindowEvent::CloseRequested => self.close_preset_popup(),
+            WindowEvent::CursorMoved { position, .. } => {
+                let item = self.preset_item_at(position.x as i32, position.y as i32);
+                if let Some(p) = self.preset_popup.as_mut() {
+                    if p.hover != item {
+                        p.hover = item;
+                        p.window.request_redraw();
+                    }
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(p) = self.preset_popup.as_mut() {
+                    p.hover = None;
+                    p.window.request_redraw();
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                let item = self
+                    .preset_popup
+                    .as_ref()
+                    .and_then(|p| p.hover);
+                if let Some(item) = item {
+                    self.preset_popup_click(item);
+                }
+                if let Some(p) = self.preset_popup.as_ref() {
+                    p.window.request_redraw();
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let naming = self.preset_popup.as_ref().and_then(|p| p.naming.clone());
+                match (&event.logical_key, naming) {
+                    (Key::Named(NamedKey::Escape), Some(_)) => self.resize_preset_popup(None),
+                    (Key::Named(NamedKey::Escape), None) => self.close_preset_popup(),
+                    (Key::Named(NamedKey::Enter), Some(name)) => {
+                        let eq = *self.state.equalizer.read();
+                        let saved = self.user_presets.upsert(&name, &eq);
+                        self.save_user_presets();
+                        self.eq_preset = Some(saved.clone());
+                        self.status_message = format!("Preset guardado: {saved}");
+                        self.dirty_main = true;
+                        self.resize_preset_popup(None);
+                    }
+                    (Key::Named(NamedKey::Backspace), Some(mut name)) => {
+                        name.pop();
+                        if let Some(p) = self.preset_popup.as_mut() {
+                            p.naming = Some(name);
+                            p.window.request_redraw();
+                        }
+                    }
+                    (_, Some(mut name)) => {
+                        if let Some(text) = event.text.as_ref() {
+                            for ch in text.chars().filter(|c| !c.is_control()) {
+                                if name.chars().count() < 24 {
+                                    name.push(ch);
+                                }
+                            }
+                            if let Some(p) = self.preset_popup.as_mut() {
+                                p.naming = Some(name);
+                                p.window.request_redraw();
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
     }
 }

@@ -100,6 +100,15 @@ pub enum DevCommand {
     SetPitchLock { enabled: bool },
     /// Dev/testing: salir como al cerrar la ventana (guarda la sesión).
     Quit,
+    /// Dev/testing: clic en el menú de presets del EQ (coordenadas del menú).
+    PresetClick { x: i32, y: i32 },
+    /// Dev/testing: escribir en el menú de presets (`key`: enter/escape/backspace).
+    PresetKey {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        key: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

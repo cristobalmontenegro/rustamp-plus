@@ -13,6 +13,8 @@ pub enum SkinButton {
     Balance,
     Seek,
     EqOn,
+    /// Abre la lista de presets del ecualizador.
+    EqPresets,
     Close,
     Windowshade,
     TitleDrag,

@@ -21,6 +21,7 @@ pub fn tooltip_for(button: SkinButton) -> &'static str {
         SkinButton::Balance => "Balance",
         SkinButton::Seek => "Seek position",
         SkinButton::EqOn => "Equalizer on/off",
+        SkinButton::EqPresets => "Presets: load, save or delete",
         SkinButton::Close => "Close window",
         SkinButton::Windowshade => "Window shade",
         SkinButton::TitleDrag => "",

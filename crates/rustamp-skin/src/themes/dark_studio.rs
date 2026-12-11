@@ -163,6 +163,9 @@ mod layout {
     pub const EQ_ON_Y: i32 = 25;
     pub const EQ_ON_W: i32 = 56;
     pub const EQ_ON_H: i32 = 15;
+    /// Botón "Presets" a la izquierda de EQ ON, misma fila.
+    pub const EQ_PRESETS_X: i32 = 166;
+    pub const EQ_PRESETS_W: i32 = 62;
     pub const PREAMP_W: i32 = 11;
 
     // Settings
@@ -783,6 +786,13 @@ impl DarkStudioTheme {
             w: sx(layout::EQ_ON_W, s),
             h: sx(layout::EQ_ON_H, s),
             button: SkinButton::EqOn,
+        });
+        r.push(HitRegion {
+            x: sx(layout::EQ_PRESETS_X, s),
+            y: sx(layout::EQ_ON_Y, s),
+            w: sx(layout::EQ_PRESETS_W, s),
+            h: sx(layout::EQ_ON_H, s),
+            button: SkinButton::EqPresets,
         });
         r.push(HitRegion {
             x: sx(layout::PREAMP_X, s),
@@ -1789,6 +1799,22 @@ impl Theme for DarkStudioTheme {
             } else {
                 TEXT
             }),
+            s,
+            ui_font::TextSize::Caption,
+        );
+
+        let (pr_x, pr_w) = (
+            su(layout::EQ_PRESETS_X as u32, s),
+            su(layout::EQ_PRESETS_W as u32, s),
+        );
+        Self::rounded_fill(&mut img, pr_x, on_y, pr_w, on_h, su(3, s), PANEL2);
+        self.draw_centered(
+            &mut img,
+            pr_x,
+            on_y + on_h.saturating_sub(caption_px) / 2,
+            pr_w,
+            "Presets",
+            image::Rgba(TEXT),
             s,
             ui_font::TextSize::Caption,
         );

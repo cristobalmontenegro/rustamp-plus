@@ -15,7 +15,7 @@ pub use config::AppConfig;
 pub use dev::{
     is_dev_api_enabled, is_dev_mode, DevCommand, DevRequest, DevResponse, DEV_API_PORT,
 };
-pub use eq::{Equalizer, EqualizerPreset, EQ_BAND_COUNT, EQ_BAND_FREQUENCIES};
+pub use eq::{Equalizer, EqualizerPreset, UserEqPresets, EQ_BAND_COUNT, EQ_BAND_FREQUENCIES};
 pub use events::{PlaybackEvent, PlaybackState, PlayerCommand, RepeatMode, TimeDisplayMode};
 pub use media_location::MediaLocation;
 pub use media_scan::{is_audio_file, scan_audio_dir};

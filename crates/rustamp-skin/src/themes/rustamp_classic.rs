@@ -169,6 +169,9 @@ mod layout {
     pub const EQ_BAND_SPACING: i32 = 20;
     pub const EQ_BAND_W: i32 = 10;
     pub const PREAMP_X: i32 = 34;
+    /// Botón PRESETS arriba a la derecha del EQ (misma fila que ON).
+    pub const EQ_PRESETS_X: i32 = 213;
+    pub const EQ_PRESETS_W: i32 = 54;
     pub const PREAMP_W: i32 = 12;
 
     pub const SET_TAB_Y: i32 = 30;
@@ -734,6 +737,13 @@ impl RustampClassicTheme {
                 w: sx(26, s),
                 h: sx(12, s),
                 button: SkinButton::EqOn,
+            },
+            HitRegion {
+                x: sx(layout::EQ_PRESETS_X, s),
+                y: sx(18, s),
+                w: sx(layout::EQ_PRESETS_W, s),
+                h: sx(12, s),
+                button: SkinButton::EqPresets,
             },
             HitRegion {
                 x: sx(layout::PREAMP_X, s),
@@ -1565,6 +1575,20 @@ impl Theme for RustampClassicTheme {
             su(21, s),
             "ON",
             image::Rgba(if eq.enabled { BTN_ON } else { TITLE_ACT }),
+            s,
+        );
+
+        let (pr_x, pr_w) = (
+            su(layout::EQ_PRESETS_X as u32, s),
+            su(layout::EQ_PRESETS_W as u32, s),
+        );
+        Self::button(&mut img, pr_x, su(18, s), pr_w, su(12, s), false);
+        self.draw_caption(
+            &mut img,
+            self.centered_caption_x(pr_x, pr_w, "PRESETS", s),
+            su(21, s),
+            "PRESETS",
+            image::Rgba(TITLE_ACT),
             s,
         );
 
