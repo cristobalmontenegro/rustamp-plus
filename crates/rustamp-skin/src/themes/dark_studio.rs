@@ -11,8 +11,9 @@ use crate::ui_font::{self, UiTypeface};
 
 // Logical sizes at 1× (then multiplied by ui_scale). ~15% smaller than prior.
 pub const MAIN_W: u32 = 300;
-/// Extra height for the bottom window-dock (EQ / Playlist / Settings).
-pub const MAIN_H: u32 = 222;
+/// Hasta el final de la fila inferior (DOCK_Y + DOCK_H = 192) + margen;
+/// antes sobraban ~30 unidades vacías bajo la fila EQ / Playlist / Tools.
+pub const MAIN_H: u32 = 198;
 pub const PL_W: u32 = MAIN_W;
 pub const PL_H: u32 = 268;
 pub const EQ_W: u32 = 280;
@@ -146,18 +147,26 @@ mod layout {
     pub const RESIZE: i32 = 16;
 
     // EQ
-    pub const EQ_GRAPH_TOP: i32 = 37;
-    pub const EQ_GRAPH_BOTTOM: i32 = 109;
-    pub const EQ_BAND0_X: i32 = 37;
+    /// Debajo del botón EQ ON (y 26..40) con margen para el pulgar.
+    pub const EQ_GRAPH_TOP: i32 = 47;
+    pub const EQ_GRAPH_BOTTOM: i32 = 114;
+    pub const EQ_BAND0_X: i32 = 52;
     pub const EQ_BAND_SPACING: i32 = 22;
     pub const EQ_BAND_W: i32 = 9;
-    pub const PREAMP_X: i32 = 12;
+    /// Columna de etiquetas +12/0/-12 en x 2..PREAMP_X-3.
+    pub const PREAMP_X: i32 = 26;
+    pub const EQ_ON_X: i32 = 214;
+    pub const EQ_ON_Y: i32 = 25;
+    pub const EQ_ON_W: i32 = 56;
+    pub const EQ_ON_H: i32 = 15;
     pub const PREAMP_W: i32 = 11;
 
     // Settings
     pub const TAB_Y: i32 = 30;
     pub const TAB_H: i32 = 22;
-    // Below three theme rows (62 + 3*28).
+    /// Primera fila de temas (debajo de la etiqueta "Theme", que va en y 55).
+    pub const THEME_ROWS_Y: i32 = 68;
+    // Below three theme rows (68 + 3*28).
     pub const SCALE_Y: i32 = 168;
     pub const SCALE_H: i32 = 10;
 }
@@ -757,10 +766,10 @@ impl DarkStudioTheme {
             button: SkinButton::Close,
         });
         r.push(HitRegion {
-            x: sx(214, s),
-            y: sx(26, s),
-            w: sx(56, s),
-            h: sx(12, s),
+            x: sx(layout::EQ_ON_X, s),
+            y: sx(layout::EQ_ON_Y, s),
+            w: sx(layout::EQ_ON_W, s),
+            h: sx(layout::EQ_ON_H, s),
             button: SkinButton::EqOn,
         });
         r.push(HitRegion {
@@ -921,7 +930,7 @@ impl DarkStudioTheme {
             for (i, _) in ThemeId::all().iter().enumerate() {
                 r.push(HitRegion {
                     x: sx(layout::PAD, s),
-                    y: sx(62 + i as i32 * 28, s),
+                    y: sx(layout::THEME_ROWS_Y + i as i32 * 28, s),
                     w: sx(SETTINGS_W as i32 - 2 * layout::PAD, s),
                     h: sx(24, s),
                     button: SkinButton::SelectTheme(i),
@@ -1071,6 +1080,24 @@ impl Theme for DarkStudioTheme {
         let sw = su(layout::SPEC_W as u32, s);
         let sh = su(layout::SPEC_H as u32, s);
         Self::rounded_fill(&mut img, sx, sy, sw, sh, su(3, s), PANEL);
+        // Estado en reposo: 16 barras bajas apagadas, para que el analizador no
+        // se vea como un recuadro vacío cuando no suena nada.
+        {
+            let bars = 16u32;
+            let bw = (sw / bars).max(2);
+            let idle_h = su(2, s).max(1);
+            for i in 0..bars {
+                let bx = sx + i * bw + 1;
+                Self::fill(
+                    &mut img,
+                    bx,
+                    sy + sh.saturating_sub(idle_h + su(2, s)),
+                    bw.saturating_sub(2),
+                    idle_h,
+                    TRACK,
+                );
+            }
+        }
         if !ctx.spectrum.is_empty() {
             let bars = ctx.spectrum.len().min(16);
             let bw = (sw / bars as u32).max(2);
@@ -1744,11 +1771,15 @@ impl Theme for DarkStudioTheme {
         let eq = ctx.equalizer;
         let on_label = if eq.enabled { "EQ ON" } else { "EQ OFF" };
         let on_bg = if eq.enabled { ACCENT } else { PANEL2 };
-        Self::rounded_fill(&mut img, su(214, s), su(26, s), su(56, s), su(12, s), su(3, s), on_bg);
-        self.draw(
+        let (on_x, on_y) = (su(layout::EQ_ON_X as u32, s), su(layout::EQ_ON_Y as u32, s));
+        let (on_w, on_h) = (su(layout::EQ_ON_W as u32, s), su(layout::EQ_ON_H as u32, s));
+        Self::rounded_fill(&mut img, on_x, on_y, on_w, on_h, su(3, s), on_bg);
+        let caption_px = ui_font::ui_px_sized(self.typeface(), s, ui_font::TextSize::Caption) as u32;
+        self.draw_centered(
             &mut img,
-            su(220, s),
-            su(28, s),
+            on_x,
+            on_y + on_h.saturating_sub(caption_px) / 2,
+            on_w,
             on_label,
             image::Rgba(if eq.enabled {
                 [18, 20, 26, 255]
@@ -1756,6 +1787,7 @@ impl Theme for DarkStudioTheme {
                 TEXT
             }),
             s,
+            ui_font::TextSize::Caption,
         );
 
         let top = su(layout::EQ_GRAPH_TOP as u32, s);
@@ -1763,15 +1795,37 @@ impl Theme for DarkStudioTheme {
         let graph_h = bottom.saturating_sub(top).max(1);
         let zero_y = top + graph_h / 2;
 
-        self.draw(&mut img, su(3, s), top, "+12", image::Rgba(MUTED), s);
-        self.draw(&mut img, su(6, s), zero_y - su(3, s), "0", image::Rgba(MUTED), s);
-        self.draw(&mut img, su(3, s), bottom - su(8, s), "-12", image::Rgba(MUTED), s);
+        // Etiquetas de escala alineadas a la derecha en su propia columna,
+        // a la izquierda del deslizador PRE (antes se solapaban).
+        let caption_px = ui_font::ui_px_sized(self.typeface(), s, ui_font::TextSize::Caption) as u32;
+        let label_col_w = su(layout::PREAMP_X as u32 - 3, s);
+        for (text, y) in [
+            ("+12", top.saturating_sub(caption_px / 2)),
+            ("0", zero_y.saturating_sub(caption_px / 2)),
+            ("-12", bottom.saturating_sub(caption_px / 2)),
+        ] {
+            let tw = self.measure(text, s, ui_font::TextSize::Caption);
+            let x = (su(2, s) + label_col_w).saturating_sub(tw);
+            ui_font::draw_text_sized(
+                self.typeface(),
+                &mut img,
+                x,
+                y,
+                text,
+                image::Rgba(MUTED),
+                s,
+                ui_font::TextSize::Caption,
+            );
+        }
+        // Línea de 0 dB (1 unidad de alto; antes usaba `s` píxeles y pintaba
+        // un bloque gris hasta el fondo de la ventana).
+        let line_x = su(layout::EQ_BAND0_X as u32 - 4, s);
         Self::fill(
             &mut img,
-            su(34, s),
+            line_x,
             zero_y,
-            w.saturating_sub(su(42, s)),
-            s.max(1),
+            w.saturating_sub(line_x + su(8, s)),
+            su(1, s).max(1),
             PANEL2,
         );
 
@@ -2260,17 +2314,20 @@ impl Theme for DarkStudioTheme {
             return img;
         }
 
-        self.draw(
+        // Bajo la fila de pestañas (que termina en TAB_Y + TAB_H = 52).
+        ui_font::draw_text_sized(
+            self.typeface(),
             &mut img,
             su(layout::PAD as u32, s),
-            su(53, s),
+            su(55, s),
             "Theme",
             image::Rgba(MUTED),
             s,
+            ui_font::TextSize::Caption,
         );
 
         for (i, theme) in ThemeId::all().iter().enumerate() {
-            let y = su((62 + i as i32 * 28) as u32, s);
+            let y = su((layout::THEME_ROWS_Y + i as i32 * 28) as u32, s);
             let selected = ctx.active_theme == *theme;
             let bg = if selected { PANEL2 } else { PANEL };
             Self::rounded_fill(
