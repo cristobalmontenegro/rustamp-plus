@@ -25,7 +25,7 @@ Entre comillas, las palabras del usuario.
 | 14 | Crossfade solapado real entre dos pistas | ✅ con Mix activo, en los últimos N segundos la siguiente pista empieza a sonar por debajo (potencia constante: la saliente baja en coseno, la nueva sube en seno); conserva velocidad y pitch; stop/seek/siguiente manual cortan la mezcla; la última pista de la lista solo baja |
 | 15 | Funciones de la GUI de MusicManager que faltan: formularios de Descarga y Credenciales en Tools, pantalla para escuchar duplicados y elegir, espectrograma, teclas multimedia (multiplataforma, no evdev) | 🟡 hecho: teclas multimedia (MPRIS en Linux, macOS, Windows) y descarga desde la app (pegar enlace de Spotify/YouTube en "+ URL" → spotdl baja a la carpeta de Tools, progreso + Cancel, lo nuevo se añade a la lista). Falta: formulario de credenciales de Spotify en la app (hoy: `rustamp-tools config`), pantalla de duplicados para escuchar y elegir (hoy: Dedupe mueve a cuarentena), espectrograma |
 | 16 | Classic: control de Pitch e icono de Normalize como en Dark Studio | ✅ Classic tiene ahora `[-] 1.00x [+] PITCH` en la fila de herramientas (clic en el número = 1.00x); Normalize sigue como botón de texto al estilo Classic |
-| 17 | "terminar los pendientes", "documenta todo", "push y commit las veces que necesites, mejor versiones probadas" | 🔧 (este documento) |
+| 17 | "terminar los pendientes", "documenta todo", "push y commit las veces que necesites, mejor versiones probadas" | ✅ este documento + `docs/RESUMEN-NOCHE.md` |
 
 ### ❓ Decisiones pendientes del usuario
 - Borrar `old/` (~20 GB): solo con tu confirmación. Ver `old/LEEME.md`.
@@ -42,7 +42,7 @@ Entre comillas, las palabras del usuario.
 - [x] **Nivelar según tempo (BpmSync)** (`WinKind::BpmSync`, Alt+4) — ✅ `rate = objetivo / BPM` limitado a 0.75–1.25×, on/off + 5 objetivos BPM
 - [x] **Reproducción hacia atrás** — ✅ botón junto al Play (flecha invertida), pista decodificada e invertida frame a frame, atajos Alt+R / Alt+5. Sin ventana propia
 - [x] **Mezcla de pistas (Mix / crossfade)** (`WinKind::Mix`, Alt+6) — ✅ `SetCrossfadeMs` + fade-in/fade-out reales en los bordes de pista, 6 presets (0–8 s)
-  - [ ] Crossfade solapado (overlap real entre dos pistas) en vez de fundidos en el borde
+  - [x] Crossfade solapado (overlap real entre dos pistas) — hecho 2026-12-11 (ver #14)
 - [x] **Duplicados** ✅ Etapa MD5 → fpcalc → AcoustID implementada y probada (ver RESUELTOS)
 
 ## 1️⃣ Interfaz de usuario

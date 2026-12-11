@@ -29,10 +29,10 @@ Lista de hitos completados en la fusión RustAMP + MusicManager.
 |--------|---------|--------|
 | `tags` | Lectura/escritura ID3/FLAC con `lofty`, carátula embebida, BPM | Portado |
 | `util` | Recolección MP3, sanitizado nombres, movimiento seguro entre FS, confirmación interactiva, formateo bytes | Portado |
-| `audio` | `analyze_bpm` (`ffmpeg` → `bpm`), `analyze_loudness` (`ffmpeg ebur128`), `fingerprint` (`fpcalc -json`) | Portado |
+| `audio` | `analyze_bpm`, `analyze_loudness`, `fingerprint` — originalmente con `ffmpeg`/`bpm`/`fpcalc`; desde 2026-12-11 en Rust puro (symphonia + detector propio, `ebur128`, `rusty-chromaprint`) | Portado |
 | `cache` | `AnalysisCache` (BPM/LUFS por archivo con firma de tamaño+mtime, versionado) | Portado |
 | `config` | `Credentials` (Spotify client_id/secret, AcoustID, MusicBrainz UA), `GuiSettings` (ventana, vistas, reproductor), `ui.json` persistido, `credentials.json` (0600), `spotdl` config update | Portado |
-| `deps` | Detección `spotdl`, `ffmpeg`, `bpm`, `fpcalc` con hints de instalación multiplataforma | Portado |
+| `deps` | Detección de `spotdl` (único externo que queda, opcional) con hints de instalación | Portado |
 | `report` | `ReportFile`, `DedupeReport` JSON para revisión manual (grupos duplicados, únicos, dañados) | Portado |
 | `commands/rename` | Renombra a `Artista - Título.mp3`, manejo colisiones, case-only rename, dry-run | Portado |
 | `commands/organize` | Organiza por artista, álbum, década, género, BPM; `consolidate` | Portado |
@@ -50,7 +50,7 @@ Lista de hitos completados en la fusión RustAMP + MusicManager.
 1. **RustAMP como base**: reproductor principal (winit + skin Winamp). MusicManager no aporta su propio reproductor (`ffplay`/`cvlc`).
 2. **Herramientas = nueva ventana(es) Winamp-style**: integradas como paneles acoplables (tipo EQ/Playlist).
 3. **`rustamp-tools` como crate de lógica compartida**: usado por CLI (`rustamp-tools`) y por la GUI futura (`rustamp-ui` → ventana `Tools`).
-4. **Dependencias externas en tiempo de ejecución**: `ffmpeg`, `bpm`, `fpcalc`, `spotdl` detectados con `deps.rs`.
+4. **Dependencias externas en tiempo de ejecución**: solo `spotdl` (opcional, para descargar). `ffmpeg`, `bpm` y `fpcalc` ya no hacen falta desde 2026-12-11.
 5. **Multiplataforma nativo**: compila para Linux, Windows, macOS sin C/C++ (salvo `ring` y `rustls`).
 6. **CI: Linux + Windows + macOS** (macOS añadido en workflow).
 7. **Git**: proyecto será un repo git propio; los originales (`RustAMP/`, `MusicManager/`) se dejan intactos como referencia.
