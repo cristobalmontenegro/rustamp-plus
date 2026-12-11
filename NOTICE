@@ -8,3 +8,8 @@ LICENSE-MIT y LICENSE-APACHE y se conservan sin cambios.
 Las modificaciones de RustAMP+ (incluido el crate rustamp-tools, port a Rust
 de MusicManager) se distribuyen bajo las mismas licencias, a elección del
 usuario.
+
+Fuente incluida: Silkscreen (Jason Kottke), SIL Open Font License 1.1.
+Las licencias de las bibliotecas de Rust usadas se listan en
+THIRD-PARTY-LICENSES.txt (se genera con scripts/third_party.py y va en cada
+paquete de release).

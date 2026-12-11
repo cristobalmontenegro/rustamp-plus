@@ -5,17 +5,44 @@ gestión de biblioteca integradas. Es un fork de
 [RustAMP](https://github.com/oofz/RustAMP) de **oofz** (ver [NOTICE](NOTICE)),
 fusionado con el port a Rust de MusicManager.
 
+## Instalar
+
+Descarga el paquete de tu sistema desde **Releases** (repositorio privado):
+
+| Sistema | Archivo | Cómo |
+|---|---|---|
+| Linux | `RustAMP-Plus-<ver>-linux-x86_64.AppImage` | `chmod +x` y doble clic. Un solo archivo, no instala nada. |
+| Linux | `RustAMP-Plus-<ver>-linux-x64.tar.gz` | Descomprimir y `./install.sh` (lo pone en `~/.local`, con icono en el menú). `./install.sh --uninstall` lo quita. |
+| Windows | `RustAMP-Plus-<ver>-windows-x64-setup.exe` | Instalador con acceso en el menú Inicio y desinstalador. |
+| Windows | `RustAMP-Plus-<ver>-windows-x64-portable.zip` | Descomprimir y abrir `rustamp.exe`. |
+| macOS | `RustAMP-Plus-<ver>-macos-universal.dmg` | Arrastrar RustAMP+ a Aplicaciones. Sin firma de Apple: la primera vez, clic derecho → Abrir (o `xattr -dr com.apple.quarantine /Applications/RustAMP+.app`). |
+
+**Un solo ejecutable.** El reproductor y las herramientas de biblioteca son el
+mismo programa: `rustamp` abre el reproductor y `rustamp tools …` usa las
+herramientas desde la terminal (`rustamp tools --help`).
+
+**Icono en Linux.** Un ejecutable de Linux no lleva icono dentro (en Windows y
+macOS sí); el escritorio lo toma de un archivo `.desktop`. RustAMP+ lo crea la
+primera vez que se abre (`~/.local/share/applications/rustamp.desktop` + iconos),
+así el dock deja de mostrar una rueda dentada. Para rehacerlo o quitarlo:
+`rustamp --install-desktop` / `rustamp --uninstall-desktop`.
+
 ## Qué trae RustAMP+
 
 - **Reproductor** (`rustamp`): ventana principal, playlist, ecualizador de 10
-  bandas, skins WSZ, plugins DSP nativos.
-- **Añadidos**: velocidad variable (paso 0.05×) con tono constante opcional,
-  reproducción hacia atrás, normalización de volumen, sincronización por BPM,
-  mezcla/crossfade, ventana de análisis (BPM/LUFS) y rescan de biblioteca.
-- **Herramientas de biblioteca** (crate `rustamp-tools`, ventana *Tools* y CLI
-  `rustamp-tools`): renombrar, organizar, consolidar, completar metadatos,
-  buscar duplicados (hash exacto + Chromaprint/AcoustID), descargar y comprobar
-  dependencias.
+  bandas con 18 presets y presets propios, 3 temas, plugins DSP nativos.
+- **Añadidos**: velocidad 0.10–4.00× (paso 0.01×) con tono constante opcional,
+  reproducción hacia atrás continua, normalización de volumen, sincronización
+  por BPM, crossfade solapado de 0 a 30 s, teclas multimedia, y todo se
+  recuerda al cerrar.
+- **Track Info** (botón ⓘ): carátula, todas las etiquetas y el análisis
+  completo de la pista (BPM, tonalidad/Camelot, LUFS, LRA, picos, RMS, DR,
+  ReplayGain, silencios, recortes, estado del archivo). Las pistas se analizan
+  solas al reproducirlas; BPM y tonalidad salen también en la playlist.
+- **Herramientas de biblioteca** (ventana *Tools* y `rustamp tools`):
+  renombrar, organizar, consolidar, completar metadatos (MusicBrainz),
+  duplicados (hash exacto + Chromaprint/AcoustID), descargar (pegar un enlace
+  de Spotify/YouTube en "+ URL") y comprobar dependencias.
 
 ### Atajos de RustAMP+
 
@@ -23,7 +50,7 @@ fusionado con el port a Rust de MusicManager.
 |-------|--------|
 | Alt+W / Alt+E / Alt+G | Ventana principal / Playlist / Ecualizador |
 | Alt+S / Alt+T | Settings / Tools |
-| Alt+2 | Análisis forense (BPM/LUFS) |
+| Alt+2 | Track Info |
 | Alt+3 | Normalización de volumen (opciones en Settings → Normalize) |
 | Alt+4 | Sincronización por BPM (Settings → BPM Sync) |
 | Alt+5 (o Alt+R) | Reproducción hacia atrás |
@@ -33,17 +60,28 @@ fusionado con el port a Rust de MusicManager.
 
 ### Dependencias externas
 
-Ninguna para reproducir ni analizar: BPM, volumen integrado (EBU R128) y
-huellas Chromaprint (duplicados, compatibles con AcoustID) se calculan en Rust
-(`symphonia`, `ebur128`, `rusty-chromaprint`, todos MIT). Solo las descargas de
-Spotify usan `spotdl` (opcional; `rustamp-tools deps` indica si está).
+Ninguna para reproducir ni analizar: todo el análisis se hace en Rust
+(`symphonia`, `ebur128`, `rusty-chromaprint`, `rustfft`). Solo las descargas
+usan `spotdl` (opcional; `rustamp tools deps` indica si está).
 
 ### Estructura
 
 - `crates/` — workspace de cargo (`rustamp-app`, `rustamp-ui`, `rustamp-tools`, …)
-- `docs/` — `PENDIENTES.md` y `RESUELTOS.md`
-- `scripts/empaquetar.sh` — build release y copia los binarios a `dist/`
+- `packaging/` — `.desktop`, `install.sh` y AppRun (Linux), instalador Inno Setup (Windows), Info.plist (macOS)
+- `docs/` — `PENDIENTES.md`, `RESUELTOS.md`, notas de cada versión en `release-notes/`
+- `scripts/empaquetar.sh` — build release y copia el binario a `dist/`
+- `scripts/third_party.py` — genera `THIRD-PARTY-LICENSES.txt`
 - `scripts/dev.py` — cliente del dev API (TCP 127.0.0.1:17362) para pruebas
+
+### Publicar una versión
+
+Subir la versión en `Cargo.toml`, escribir `docs/release-notes/vX.Y.Z.md`, y:
+
+```bash
+git tag vX.Y.Z && git push origin vX.Y.Z
+```
+
+El workflow *Release* arma los paquetes de los 3 sistemas y publica el release.
 
 ---
 
@@ -76,7 +114,7 @@ Linux dependencies (Ubuntu/Debian): `libasound2-dev`, `libgtk-3-dev`, `libayatan
 > **Dock / Alt+Tab grouping:** all RustAMP windows share the same `WM_CLASS` /
 > Wayland `app_id` (`rustamp`), so GNOME and KDE group them as a single app. If
 > your desktop still shows one entry per window, install a launcher with
-> `StartupWMClass=rustamp`, e.g. `~/.local/share/applications/rustamp.desktop`:
+> `StartupWMClass=rustamp` (RustAMP+ does this itself, see "Icono en Linux"), e.g. `~/.local/share/applications/rustamp.desktop`:
 >
 > ```ini
 > [Desktop Entry]
@@ -90,17 +128,6 @@ Linux dependencies (Ubuntu/Debian): `libasound2-dev`, `libgtk-3-dev`, `libayatan
 >
 > Then run `update-desktop-database ~/.local/share/applications` (or log out
 > and back in) so the desktop matches the window class to the launcher.
-
-## Releases
-
-Push a version tag to build `rustamp.exe` (windows-x64) and `rustamp` (linux-x64) and attach them to a GitHub Release:
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-You can also run the **Release** workflow manually from the Actions tab (uploads a build artifact without publishing a release).
 
 ## Keyboard shortcuts
 

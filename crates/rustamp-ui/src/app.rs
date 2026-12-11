@@ -5099,7 +5099,23 @@ impl ApplicationHandler<UiAction> for RustampApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         tracing::debug!(target: "rustamp_ui", "ApplicationHandler::resumed");
         self.create_windows(event_loop);
-        self.resume_last_track();
+        // Archivos pasados al abrir ("Abrir con RustAMP+", arrastrar al
+        // icono): se añaden a la lista y suena el primero.
+        let cli_files: Vec<PathBuf> = std::env::args()
+            .skip(1)
+            .filter(|a| !a.starts_with("--"))
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .collect();
+        if cli_files.is_empty() {
+            self.resume_last_track();
+        } else {
+            let first = self.state.playlist.read().entries().len();
+            let added = self.add_dropped_paths(cli_files);
+            if added > 0 && play_playlist_index(&self.state, &self.audio, first) {
+                self.ensure_playlist_visible(first);
+            }
+        }
         // Reapila la columna acoplada con las alturas del tema actual (las
         // posiciones guardadas pueden venir de otro tamaño de ventana).
         self.resize_all_windows();

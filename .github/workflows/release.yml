@@ -1,5 +1,7 @@
 name: Release
 
+# Construye los paquetes de los 3 sistemas y, con un tag v*, publica el
+# GitHub Release. También se puede lanzar a mano (sin publicar).
 on:
   push:
     tags:
@@ -13,102 +15,190 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    name: Build (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: windows-x64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bin: rustamp.exe
-          - name: linux-x64
-            os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            bin: rustamp
-          - name: macos-arm64
-            os: macos-latest
-            target: aarch64-apple-darwin
-            bin: rustamp
-
+  linux:
+    name: Linux (AppImage + tar.gz)
+    # 22.04: glibc más antigua = funciona en más distribuciones.
+    runs-on: ubuntu-22.04
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install system dependencies (Linux)
-        if: runner.os == 'Linux'
+      - uses: actions/checkout@v4
+      - name: Dependencias del sistema
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev libgtk-3-dev libayatana-appindicator3-dev \
-            libwayland-dev libdrm-dev libxdo-dev
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+            libwayland-dev libdrm-dev libxdo-dev imagemagick desktop-file-utils
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
         with:
-          targets: ${{ matrix.target }}
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+          key: release-linux
+      - name: Compilar
+        run: cargo build --release -p rustamp-app --locked
+      - name: Versión
+        id: v
+        run: echo "version=$(cargo pkgid -p rustamp-app | sed 's/.*[#@]//')" >> "$GITHUB_OUTPUT"
+      - name: Licencias de terceros
+        run: python3 scripts/third_party.py THIRD-PARTY-LICENSES.txt
+      - name: Paquete tar.gz
+        run: |
+          set -eux
+          V=${{ steps.v.outputs.version }}
+          N=RustAMP-Plus-$V-linux-x64
+          mkdir -p "pkg/$N"
+          cp target/release/rustamp packaging/linux/rustamp.desktop packaging/linux/install.sh \
+             LICENSE-MIT LICENSE-APACHE NOTICE README.md THIRD-PARTY-LICENSES.txt "pkg/$N/"
+          for s in 16 24 32 48 64 128 256 512; do
+            mkdir -p "pkg/$N/icons/hicolor/${s}x${s}/apps"
+            convert crates/rustamp-app/assets/app-icon.png -resize ${s}x${s} "pkg/$N/icons/hicolor/${s}x${s}/apps/rustamp.png"
+          done
+          desktop-file-validate packaging/linux/rustamp.desktop
+          tar -C pkg -czf "$N.tar.gz" "$N"
+      - name: AppImage
+        run: |
+          set -eux
+          V=${{ steps.v.outputs.version }}
+          A=AppDir
+          mkdir -p $A/usr/bin $A/usr/lib $A/usr/share/applications
+          cp target/release/rustamp $A/usr/bin/
+          # libxdo no viene en todas las distribuciones: se incluye.
+          cp "$(ldconfig -p | awk '/libxdo.so.3 /{print $NF; exit}')" $A/usr/lib/ || true
+          cp packaging/linux/AppRun $A/AppRun
+          cp packaging/linux/rustamp.desktop $A/rustamp.desktop
+          cp packaging/linux/rustamp.desktop $A/usr/share/applications/
+          cp crates/rustamp-app/assets/app-icon.png $A/rustamp.png
+          for s in 16 32 48 64 128 256 512; do
+            mkdir -p $A/usr/share/icons/hicolor/${s}x${s}/apps
+            convert crates/rustamp-app/assets/app-icon.png -resize ${s}x${s} $A/usr/share/icons/hicolor/${s}x${s}/apps/rustamp.png
+          done
+          ln -sf rustamp.png $A/.DirIcon
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool $A "RustAMP-Plus-$V-linux-x86_64.AppImage"
+      - name: Sumas SHA-256
+        run: sha256sum RustAMP-Plus-*.tar.gz RustAMP-Plus-*.AppImage > SHA256SUMS-linux.txt
+      - uses: actions/upload-artifact@v4
         with:
-          key: release-${{ matrix.target }}
+          name: linux
+          path: |
+            RustAMP-Plus-*.tar.gz
+            RustAMP-Plus-*.AppImage
+            SHA256SUMS-linux.txt
+          if-no-files-found: error
 
-      - name: Build release binary
-        run: cargo build --release -p rustamp-app -p rustamp-tools --locked --target ${{ matrix.target }}
-
-      - name: Package artifact
-        id: package
+  windows:
+    name: Windows (zip portable + instalador)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows
+      - name: Compilar
+        run: cargo build --release -p rustamp-app --locked
+      - name: Licencias de terceros
+        run: python scripts/third_party.py THIRD-PARTY-LICENSES.txt
+      - name: Paquetes
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          if ($env:GITHUB_REF_TYPE -eq "tag") {
-            $version = $env:GITHUB_REF_NAME
-          } else {
-            $version = "sha-$($env:GITHUB_SHA.Substring(0, 7))"
+          $v = (cargo pkgid -p rustamp-app) -replace '.*[#@]', ''
+          $n = "RustAMP-Plus-$v-windows-x64-portable"
+          New-Item -ItemType Directory -Force -Path "pkg/$n" | Out-Null
+          Copy-Item target/release/rustamp.exe, LICENSE-MIT, LICENSE-APACHE, README.md, THIRD-PARTY-LICENSES.txt "pkg/$n"
+          Copy-Item NOTICE "pkg/$n/NOTICE.txt"
+          Compress-Archive -Path "pkg/$n" -DestinationPath "$n.zip"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
           }
-          $name = "rustamp-$version-${{ matrix.name }}"
-          $staging = Join-Path "dist" $name
-          New-Item -ItemType Directory -Force -Path $staging | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin }}" $staging
-          $toolsBin = "rustamp-tools"
-          if ($env:RUNNER_OS -eq "Windows") { $toolsBin = "rustamp-tools.exe" }
-          Copy-Item "target/${{ matrix.target }}/release/$toolsBin" $staging
-          Copy-Item LICENSE-MIT, LICENSE-APACHE, README.md $staging
-          $zip = Join-Path "dist" "$name.zip"
-          if (Test-Path $zip) { Remove-Item $zip -Force }
-          Compress-Archive -Path $staging -DestinationPath $zip
-          $hash = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLower()
-          Set-Content -Path (Join-Path "dist" "$name.zip.sha256") -Value "$hash  $name.zip" -NoNewline
-          "asset_name=$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Get-ChildItem dist | Format-Table Name, Length
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+          & $iscc "/DVersion=$v" "/DSourceDir=$((Resolve-Path target/release).Path)" "/O$((Get-Location).Path)" packaging/windows/rustamp.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC falló" }
+          Get-ChildItem RustAMP-Plus-* | ForEach-Object {
+            $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower()
+            "$h  $($_.Name)"
+          } | Set-Content SHA256SUMS-windows.txt
+          Get-ChildItem RustAMP-Plus-*, SHA256SUMS-windows.txt | Format-Table Name, Length
+      - uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.package.outputs.asset_name }}
+          name: windows
           path: |
-            dist/${{ steps.package.outputs.asset_name }}.zip
-            dist/${{ steps.package.outputs.asset_name }}.zip.sha256
+            RustAMP-Plus-*.zip
+            RustAMP-Plus-*-setup.exe
+            SHA256SUMS-windows.txt
+          if-no-files-found: error
+
+  macos:
+    name: macOS (.app universal en .dmg)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos
+      - name: Compilar (arm64 + x86_64)
+        run: |
+          cargo build --release -p rustamp-app --locked --target aarch64-apple-darwin
+          cargo build --release -p rustamp-app --locked --target x86_64-apple-darwin
+      - name: Licencias de terceros
+        run: python3 scripts/third_party.py THIRD-PARTY-LICENSES.txt
+      - name: RustAMP+.app y .dmg
+        run: |
+          set -eux
+          V=$(cargo pkgid -p rustamp-app | sed 's/.*[#@]//')
+          APP="RustAMP+.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          lipo -create -output "$APP/Contents/MacOS/rustamp" \
+            target/aarch64-apple-darwin/release/rustamp target/x86_64-apple-darwin/release/rustamp
+          sed "s/@VERSION@/$V/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
+          ICONSET=rustamp.iconset
+          mkdir -p $ICONSET
+          for s in 16 32 128 256 512; do
+            sips -z $s $s crates/rustamp-app/assets/app-icon.png --out $ICONSET/icon_${s}x${s}.png
+            d=$((s * 2))
+            sips -z $d $d crates/rustamp-app/assets/app-icon.png --out $ICONSET/icon_${s}x${s}@2x.png
+          done
+          iconutil -c icns $ICONSET -o "$APP/Contents/Resources/rustamp.icns"
+          cp LICENSE-MIT LICENSE-APACHE NOTICE THIRD-PARTY-LICENSES.txt "$APP/Contents/Resources/"
+          # Firma ad-hoc (sin cuenta de Apple): evita "dañado" en Apple Silicon.
+          codesign --force --deep --sign - "$APP"
+          mkdir dmg
+          cp -R "$APP" dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "RustAMP+" -srcfolder dmg -ov -format UDZO "RustAMP-Plus-$V-macos-universal.dmg"
+          shasum -a 256 RustAMP-Plus-*.dmg > SHA256SUMS-macos.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            RustAMP-Plus-*.dmg
+            SHA256SUMS-macos.txt
           if-no-files-found: error
 
   publish:
-    name: Publish GitHub Release
-    needs: build
-    if: github.ref_type == 'tag'
+    name: Publicar GitHub Release
+    needs: [linux, windows, macos]
+    # Publica aunque falle un sistema: sube lo que haya.
+    if: ${{ always() && github.ref_type == 'tag' }}
     runs-on: ubuntu-latest
     steps:
-      - name: Download artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
-
-      - name: Create release
-        uses: softprops/action-gh-release@v2
+      - name: Notas del release
+        run: |
+          f="docs/release-notes/${GITHUB_REF_NAME}.md"
+          if [ ! -f "$f" ]; then echo "Release $GITHUB_REF_NAME" > notes.md; else cp "$f" notes.md; fi
+          ls -la artifacts
+      - uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          name: RustAMP+ ${{ github.ref_name }}
+          body_path: notes.md
           files: artifacts/*
+          fail_on_unmatched_files: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

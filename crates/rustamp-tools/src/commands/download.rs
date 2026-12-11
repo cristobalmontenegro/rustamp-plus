@@ -40,7 +40,7 @@ pub fn run(_ctx: &Ctx, url: Option<String>, dir: Option<PathBuf>) -> Result<()> 
             "{}",
             console::style(
                 "⚠️  No hay credenciales de Spotify configuradas; podrías sufrir Rate Limit (86400).\n\
-                    Configúralas con: rustamp-tools config"
+                    Configúralas con: rustamp tools config"
             )
             .yellow()
         );

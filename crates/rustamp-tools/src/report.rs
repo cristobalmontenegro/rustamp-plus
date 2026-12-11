@@ -1,6 +1,6 @@
 //! Informe de duplicados para la revisión interactiva de la GUI.
 //!
-//! `rustamp-tools dedupe --report informe.json` analiza la biblioteca sin mover
+//! `rustamp tools dedupe --report informe.json` analiza la biblioteca sin mover
 //! ni borrar nada y escribe un JSON con los grupos de duplicados, los archivos
 //! únicos y los dañados. La interfaz gráfica lee ese informe para escuchar las
 //! copias y decidir manualmente cuáles mover o eliminar.

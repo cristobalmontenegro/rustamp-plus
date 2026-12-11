@@ -7,6 +7,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod debug_log;
+#[cfg(target_os = "linux")]
+mod desktop;
 mod dev_client;
 mod dev_server;
 mod dev_test;
@@ -331,6 +333,34 @@ fn attach_tray_and_hotkeys(
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // `rustamp tools …`: las herramientas de biblioteca (antes el ejecutable
+    // aparte rustamp-tools) viven ahora en el mismo programa.
+    if args.get(1).is_some_and(|a| a == "tools") {
+        attach_or_alloc_console();
+        rustamp_tools::init_tls();
+        let cli_args = std::iter::once("rustamp tools".to_string()).chain(args[2..].iter().cloned());
+        if let Err(err) = rustamp_tools::run_cli_from(cli_args) {
+            eprintln!("Error: {err:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if args.iter().any(|a| a == "--install-desktop" || a == "--uninstall-desktop") {
+        let result = if args.iter().any(|a| a == "--uninstall-desktop") {
+            desktop::uninstall().map(|_| "Quitado el acceso directo de RustAMP+".to_string())
+        } else {
+            desktop::install(true).map(|p| format!("Instalado: {} (y los iconos)", p.display()))
+        };
+        match result {
+            Ok(msg) => println!("{msg}"),
+            Err(err) => {
+                eprintln!("Error: {err:#}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let wants_cli = args
         .iter()
         .any(|a| a == "--dev-cmd" || a == "--dev-test" || a == "--help" || a == "-h");
@@ -362,6 +392,14 @@ fn main() {
     }
 
     debug_log::init();
+    // Linux: la primera vez, acceso directo + icono para que el dock no
+    // muestre una rueda dentada (no se hace en modo desarrollo).
+    #[cfg(target_os = "linux")]
+    if !is_dev_mode() && desktop::desktop_file().is_some_and(|p| !p.exists()) {
+        if let Err(err) = desktop::install(false) {
+            tracing::warn!(target: "rustamp_app", error = %err, "no se pudo instalar el .desktop");
+        }
+    }
     if let Err(err) = run_app() {
         tracing::error!(target: "rustamp_app", error = %err, "fatal application error");
         eprintln!("RustAMP error: {err:#}");
@@ -379,6 +417,10 @@ Usage:
   rustamp.exe --dev-api    Start with localhost command API (port {DEV_API_PORT})
   rustamp.exe --dev-cmd …  Send a command to a running --dev-api instance
   rustamp.exe --dev-test   Run the automated API smoke test
+  rustamp tools [cmd]      Library tools (rename, organize, complete,
+                           dedupe, download, config, deps…); `rustamp tools --help`
+  rustamp --install-desktop    (Linux) Menu entry + icon for this user
+  rustamp --uninstall-desktop  (Linux) Remove them
 
 Env:
   RUSTAMP_DEV=1            Same as --dev-api

@@ -1290,7 +1290,7 @@ dependencies = [
 
 [[package]]
 name = "example-dsp"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "rustamp-plugin-api",
 ]
@@ -3794,17 +3794,20 @@ dependencies = [
 
 [[package]]
 name = "rustamp-app"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "anyhow",
+ "dirs",
  "global-hotkey",
  "gtk",
+ "image",
  "muda",
  "parking_lot",
  "rustamp-audio",
  "rustamp-core",
  "rustamp-plugin-host",
  "rustamp-skin",
+ "rustamp-tools",
  "rustamp-ui",
  "serde_json",
  "souvlaki",
@@ -3818,7 +3821,7 @@ dependencies = [
 
 [[package]]
 name = "rustamp-audio"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "crossbeam-channel",
@@ -3839,7 +3842,7 @@ dependencies = [
 
 [[package]]
 name = "rustamp-core"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "dirs",
  "lofty",
@@ -3853,11 +3856,11 @@ dependencies = [
 
 [[package]]
 name = "rustamp-plugin-api"
-version = "0.1.3"
+version = "0.2.0"
 
 [[package]]
 name = "rustamp-plugin-host"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "libloading 0.8.9",
  "rustamp-plugin-api",
@@ -3866,7 +3869,7 @@ dependencies = [
 
 [[package]]
 name = "rustamp-skin"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "fontdue",
  "image",
@@ -3883,7 +3886,7 @@ dependencies = [
 
 [[package]]
 name = "rustamp-tests"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "hound",
  "rustamp-audio",
@@ -3894,7 +3897,7 @@ dependencies = [
 
 [[package]]
 name = "rustamp-tools"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3919,7 +3922,7 @@ dependencies = [
 
 [[package]]
 name = "rustamp-ui"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arboard",

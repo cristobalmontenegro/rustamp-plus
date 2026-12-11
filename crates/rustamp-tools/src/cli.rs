@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "rustamp-tools",
+    name = "rustamp tools",
+    bin_name = "rustamp tools",
     version,
     about = "Gestor de biblioteca musical para RustAMP+: renombrar, organizar, etiquetar, deduplicar y descargar",
     long_about = None
@@ -79,7 +80,7 @@ pub enum OrganizeBy {
 }
 
 impl OrganizeBy {
-    /// Valor aceptado por `rustamp-tools organize`.
+    /// Valor aceptado por `rustamp tools organize`.
     pub fn as_arg(self) -> &'static str {
         match self {
             Self::Decade => "decade",

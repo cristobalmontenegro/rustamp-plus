@@ -10,9 +10,6 @@ publish = false
 name = "rustamp_tools"
 path = "src/lib.rs"
 
-[[bin]]
-name = "rustamp-tools"
-path = "src/main.rs"
 
 [dependencies]
 anyhow = { workspace = true }

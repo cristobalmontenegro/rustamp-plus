@@ -20,6 +20,9 @@ rustamp-core = { workspace = true }
 rustamp-plugin-host = { workspace = true }
 rustamp-skin = { workspace = true }
 rustamp-ui = { workspace = true }
+rustamp-tools = { workspace = true }
+image = { workspace = true }
+dirs = { workspace = true }
 serde_json = { workspace = true }
 tray-icon = { workspace = true }
 tracing = { workspace = true }
