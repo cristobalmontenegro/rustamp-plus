@@ -100,6 +100,12 @@ pub enum DevCommand {
     SetPitchLock { enabled: bool },
     /// Dev/testing: salir como al cerrar la ventana (guarda la sesión).
     Quit,
+    /// Dev/testing: acción de biblioteca de Tools (rename, organize, consolidate, complete, dedupe).
+    RunLibraryAction { action: String },
+    /// Dev/testing: analizar todas las pistas de la playlist.
+    RunPlaylistAnalysis,
+    /// Dev/testing: pulsar "Cancel" en las barras de progreso.
+    CancelProgress,
     /// Dev/testing: clic en el menú de presets del EQ (coordenadas del menú).
     PresetClick { x: i32, y: i32 },
     /// Dev/testing: escribir en el menú de presets (`key`: enter/escape/backspace).

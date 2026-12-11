@@ -43,7 +43,10 @@ pub fn run(ctx: &Ctx) -> Result<()> {
     let mut untouched = 0_usize;
     let mut errors = 0_usize;
 
+    ctx.progress.stage("Completar etiquetas", files.len());
     for path in files {
+        ctx.progress.check()?;
+        ctx.progress.inc();
         match complete_one(&client, &path, ctx) {
             Ok(true) => modified += 1,
             Ok(false) => untouched += 1,

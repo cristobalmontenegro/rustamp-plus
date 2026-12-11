@@ -36,7 +36,10 @@ pub fn run(ctx: &Ctx) -> Result<()> {
 
     let mut summary = Summary::default();
     let mut planned = HashSet::new();
+    ctx.progress.stage("Renombrar", files.len());
     for path in files {
+        ctx.progress.check()?;
+        ctx.progress.inc();
         match rename_one(&path, ctx, &mut planned) {
             Ok(Outcome::Renamed) => summary.renamed += 1,
             Ok(Outcome::AlreadyCorrect) => summary.already += 1,

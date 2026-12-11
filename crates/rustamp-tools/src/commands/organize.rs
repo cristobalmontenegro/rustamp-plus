@@ -50,7 +50,10 @@ pub fn run(ctx: &Ctx, by: OrganizeBy) -> Result<()> {
     }
 
     let mut summary = Summary::default();
+    ctx.progress.stage("Organizar", files.len());
     for path in files {
+        ctx.progress.check()?;
+        ctx.progress.inc();
         match organize_one(&path, ctx, by) {
             Ok(OrganizeOutcome::Moved(folder)) => {
                 if ctx.dry_run {
@@ -159,7 +162,10 @@ pub fn consolidate(ctx: &Ctx) -> Result<()> {
     }
 
     let mut summary = Summary::default();
+    ctx.progress.stage("Consolidar", nested.len());
     for path in nested {
+        ctx.progress.check()?;
+        ctx.progress.inc();
         if ctx.dry_run {
             println!(
                 "   {} {} → {}",

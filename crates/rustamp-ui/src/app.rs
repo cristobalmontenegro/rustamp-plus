@@ -306,6 +306,10 @@ pub struct RustampApp {
     resume_track: Option<(String, u64)>,
     /// Preset de EQ elegido por última vez.
     eq_preset: Option<String>,
+    /// Progreso/cancelación de la acción de biblioteca en curso (Tools).
+    tools_progress: Option<rustamp_tools::commands::Progress>,
+    /// Progreso/cancelación del análisis de la playlist.
+    batch_progress: Option<rustamp_tools::commands::Progress>,
     /// Presets de EQ guardados por el usuario.
     user_presets: rustamp_core::UserEqPresets,
     /// Menú desplegable de presets (ventana emergente).
@@ -444,6 +448,8 @@ impl RustampApp {
             resume_track: None,
             eq_preset: None,
             user_presets: rustamp_core::UserEqPresets::load(),
+            tools_progress: None,
+            batch_progress: None,
             preset_popup: None,
             config_saved_text: String::new(),
             library_saved_text: String::new(),
@@ -775,6 +781,7 @@ impl RustampApp {
             || self.pending_clipboard_rx.is_some()
             || self.analysis_result_rx.is_some()
             || self.tools_result_rx.is_some()
+            || self.batch_analysis_rx.is_some()
             || self.pending_tools_folder_rx.is_some()
             || self.pending_dev.is_some()
             || self.dev_rx.is_some()
@@ -2473,6 +2480,7 @@ impl RustampApp {
         }
 
         let mut img = self.paint_window(kind, size, detailed);
+        self.paint_progress_strip(kind, &mut img);
         // Tooltip: si el cursor está sobre un control de ESTA ventana.
         if let Some((hover_kind, button)) = self.hover_tooltip {
             if hover_kind == kind {
@@ -2992,6 +3000,9 @@ impl RustampApp {
             "settings_tab": self.settings_tab,
             "eq_preset": self.eq_preset,
             "preset_menu_open": self.preset_popup.is_some(),
+            "tools_output": self.tools_output.clone(),
+            "tools_progress": self.tools_progress.as_ref().map(|p| p.snapshot()),
+            "batch_progress": self.batch_progress.as_ref().map(|p| p.snapshot()),
             "user_presets": self.user_presets.presets.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
         })
     }
@@ -3041,6 +3052,31 @@ impl RustampApp {
                         DevResponse::ok("typed")
                     }
                 }
+            }
+            DevCommand::RunLibraryAction { action } => {
+                let action = match action.as_str() {
+                    "rename" => LibraryAction::Rename,
+                    "organize" => LibraryAction::Organize,
+                    "consolidate" => LibraryAction::Consolidate,
+                    "complete" => LibraryAction::Complete,
+                    "dedupe" => LibraryAction::Dedupe,
+                    _ => return DevResponse::err("unknown action"),
+                };
+                if let Ok(root) = std::env::var("RUSTAMP_LIBRARY") {
+                    self.tools_root = PathBuf::from(root);
+                }
+                self.run_library_action(action);
+                DevResponse::ok(self.tools_output.clone())
+            }
+            DevCommand::RunPlaylistAnalysis => {
+                self.run_playlist_analysis();
+                DevResponse::ok(self.status_message.clone())
+            }
+            DevCommand::CancelProgress => {
+                for p in [&self.tools_progress, &self.batch_progress].into_iter().flatten() {
+                    p.cancel();
+                }
+                DevResponse::ok("cancel requested")
             }
             DevCommand::Quit => {
                 self.request_quit(event_loop);
@@ -4386,11 +4422,20 @@ impl RustampApp {
         self.status_message = format!("Analizando {total} pista(s)…");
         self.dirty_playlist = true;
         self.dirty_main = true;
+        let progress = rustamp_tools::commands::Progress::default();
+        progress.stage("Analizar BPM/LUFS", total);
+        self.batch_progress = Some(progress.clone());
         std::thread::spawn(move || {
             let mut cache = rustamp_tools::cache::AnalysisCache::load();
             let mut analyzed = 0usize;
             let mut failed = 0usize;
+            let mut cancelled = false;
             for (index, path) in tracks.iter().enumerate() {
+                if progress.is_cancelled() {
+                    cancelled = true;
+                    break;
+                }
+                progress.set(index);
                 let bpm = rustamp_tools::audio::analyze_bpm(path);
                 let lufs = rustamp_tools::audio::analyze_loudness(path);
                 let _ = cache.insert(path, bpm, lufs);
@@ -4402,7 +4447,9 @@ impl RustampApp {
                 let _ = index; // progreso sólo al terminar
             }
             let _ = cache.save();
-            let summary = if failed == 0 {
+            let summary = if cancelled {
+                format!("Análisis cancelado: {analyzed} de {total} pista(s) analizadas")
+            } else if failed == 0 {
                 format!("Análisis completado: {analyzed} pista(s)")
             } else {
                 format!("Análisis completado: {analyzed}/{total} pistas ({failed} sin resultado)")
@@ -4421,6 +4468,7 @@ impl RustampApp {
         };
         self.batch_analysis_rx = None;
         self.batch_analysis_running = false;
+        self.batch_progress = None;
         self.batch_analysis_progress = (analyzed, total);
         self.status_message = summary.unwrap_or_else(|| format!("Análisis: {analyzed}/{total}"));
         self.dirty_playlist = true;
@@ -4535,12 +4583,15 @@ impl RustampApp {
         self.tools_running = true;
         self.tools_output = format!("Ejecutando {}…", action.label());
         self.dirty_tools = true;
+        let progress = rustamp_tools::commands::Progress::default();
+        self.tools_progress = Some(progress.clone());
         std::thread::spawn(move || {
             let ctx = rustamp_tools::commands::Ctx {
                 root,
                 dry_run: false,
                 yes: true,
                 recursive: true,
+                progress,
             };
             let result = match action {
                 LibraryAction::Rename => rustamp_tools::commands::rename::run(&ctx),
@@ -4703,6 +4754,7 @@ impl RustampApp {
         };
         self.tools_result_rx = None;
         self.tools_running = false;
+        self.tools_progress = None;
         self.tools_output = match result {
             Ok(message) => message,
             Err(message) => message,
@@ -4900,7 +4952,9 @@ impl ApplicationHandler<UiAction> for RustampApp {
                     let y = self.cursor.y as i32;
                     match state {
                         ElementState::Pressed => {
-                            if kind == WinKind::Playlist
+                            if self.progress_cancel_click(kind, window_id, x, y) {
+                                // Botón Cancelar de la barra de progreso.
+                            } else if kind == WinKind::Playlist
                                 && self.handle_playlist_overlay_click(x, y)
                             {
                                 // Overlay consumed the click.
@@ -5052,6 +5106,12 @@ impl ApplicationHandler<UiAction> for RustampApp {
         self.sync_panels_with_main_minimized();
         self.repeat_speed_hold();
         self.autosave_session();
+        if self.tools_progress.is_some() {
+            self.dirty_tools = true;
+        }
+        if self.batch_progress.is_some() {
+            self.dirty_playlist = true;
+        }
         self.poll_audio();
         self.poll_file_dialogs();
         self.poll_dev_commands(event_loop);
@@ -5533,5 +5593,106 @@ impl RustampApp {
             }
             _ => {}
         }
+    }
+}
+
+
+// ── Barra de progreso + Cancelar (acciones largas) ────────────────────
+
+impl RustampApp {
+    /// Progreso visible en esta ventana: Tools muestra la acción de
+    /// biblioteca; Playlist, el análisis de la lista.
+    fn progress_for(&self, kind: WinKind) -> Option<&rustamp_tools::commands::Progress> {
+        match kind {
+            WinKind::Tools => self.tools_progress.as_ref(),
+            WinKind::Playlist => self.batch_progress.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Rectángulos (barra, botón Cancelar) de la franja de progreso, abajo.
+    fn progress_strip_rects(&self, w: u32, h: u32) -> ((u32, u32, u32, u32), (u32, u32, u32, u32)) {
+        let scale = self.scale().max(1);
+        let sp = |v: u32| Self::sp(v, scale);
+        let strip_h = sp(24);
+        let y = h.saturating_sub(strip_h);
+        let btn_w = sp(58);
+        let pad = sp(6);
+        let btn = (w.saturating_sub(btn_w + pad), y + sp(4), btn_w, strip_h - sp(8));
+        let bar = (pad, y, w.saturating_sub(btn_w + pad * 3), strip_h);
+        (bar, btn)
+    }
+
+    fn paint_progress_strip(&self, kind: WinKind, img: &mut RgbaImage) {
+        let Some(progress) = self.progress_for(kind) else { return };
+        let (done, total, stage) = progress.snapshot();
+        let cancelling = progress.is_cancelled();
+        let scale = self.scale().max(1);
+        let sp = |v: u32| Self::sp(v, scale);
+        let style = self.theme.modal_style();
+        let (w, h) = (img.width(), img.height());
+        let ((bx, by, bw, bh), (cx, cy, cw, ch)) = self.progress_strip_rects(w, h);
+        // Fondo de la franja a todo el ancho.
+        style.paint_panel(img, 0, by, w, bh, None);
+        // Texto: etapa y n/total encima de la barra.
+        let label = if cancelling {
+            "Cancelando…".to_string()
+        } else if total > 0 {
+            format!("{stage}  {done}/{total}")
+        } else {
+            format!("{stage}…")
+        };
+        style.draw_caption(img, bx, by + sp(2), &label, style.text, scale);
+        // Barra.
+        let track_y = by + bh - sp(8);
+        let track_h = sp(4).max(2);
+        rustamp_skin::modal::ModalStyle::fill(img, bx, track_y, bw, track_h, style.input_bg);
+        let ratio = if total > 0 { (done as f64 / total as f64).clamp(0.0, 1.0) } else { 0.0 };
+        let fill_w = (bw as f64 * ratio) as u32;
+        if total == 0 {
+            // Sin total conocido: segmento que se desplaza.
+            let t = (std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() / 8)
+                .unwrap_or(0)) as u32;
+            let seg = bw / 4;
+            let x = bx + (t % bw.max(1)).min(bw.saturating_sub(seg));
+            rustamp_skin::modal::ModalStyle::fill(img, x, track_y, seg, track_h, style.accent);
+        } else {
+            rustamp_skin::modal::ModalStyle::fill(img, bx, track_y, fill_w, track_h, style.accent);
+        }
+        // Botón Cancelar.
+        style.paint_button(img, cx, cy, cw, ch, cancelling);
+        let tw = rustamp_skin::ui_font::measure_text(
+            style.typography.typeface,
+            "Cancel",
+            rustamp_skin::ui_font::ui_px_sized(style.typography.typeface, scale, rustamp_skin::ui_font::TextSize::Caption),
+        ) as u32;
+        style.draw_caption(
+            img,
+            cx + cw.saturating_sub(tw) / 2,
+            cy + ch.saturating_sub(sp(10)) / 2,
+            "Cancel",
+            if cancelling { style.muted } else { style.danger },
+            scale,
+        );
+    }
+
+    /// Clic en "Cancel" de la franja de progreso.
+    fn progress_cancel_click(&mut self, kind: WinKind, window_id: WindowId, x: i32, y: i32) -> bool {
+        let Some(progress) = self.progress_for(kind).cloned() else { return false };
+        let Some(size) = self.surfaces.get(&window_id).map(|s| s.window.inner_size()) else {
+            return false;
+        };
+        let (_, (cx, cy, cw, ch)) = self.progress_strip_rects(size.width, size.height);
+        let inside = x >= cx as i32 && x < (cx + cw) as i32 && y >= cy as i32 && y < (cy + ch) as i32;
+        if inside {
+            progress.cancel();
+            self.status_message = "Cancelando…".into();
+            self.dirty_main = true;
+            self.dirty_tools = true;
+            self.dirty_playlist = true;
+        }
+        inside
     }
 }

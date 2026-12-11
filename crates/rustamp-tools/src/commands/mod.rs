@@ -8,6 +8,66 @@ pub mod rename;
 
 use anyhow::Result;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// Progreso compartido entre un comando en curso y la interfaz: etapa,
+/// hechos/total y petición de cancelar. Clonar comparte el mismo estado.
+#[derive(Debug, Clone, Default)]
+pub struct Progress(Arc<ProgressInner>);
+
+#[derive(Debug, Default)]
+struct ProgressInner {
+    done: AtomicUsize,
+    total: AtomicUsize,
+    cancel: AtomicBool,
+    stage: Mutex<String>,
+}
+
+impl Progress {
+    /// Empieza una etapa nueva con `total` pasos.
+    pub fn stage(&self, label: &str, total: usize) {
+        if let Ok(mut stage) = self.0.stage.lock() {
+            *stage = label.to_string();
+        }
+        self.0.total.store(total, Ordering::Relaxed);
+        self.0.done.store(0, Ordering::Relaxed);
+    }
+
+    pub fn inc(&self) {
+        self.0.done.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn set(&self, done: usize) {
+        self.0.done.store(done, Ordering::Relaxed);
+    }
+
+    pub fn cancel(&self) {
+        self.0.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Error "cancelado" si se pidió cancelar (para usar con `?`).
+    pub fn check(&self) -> Result<()> {
+        if self.is_cancelled() {
+            anyhow::bail!("cancelado por el usuario");
+        }
+        Ok(())
+    }
+
+    /// (hechos, total, etapa)
+    pub fn snapshot(&self) -> (usize, usize, String) {
+        let stage = self.0.stage.lock().map(|s| s.clone()).unwrap_or_default();
+        (
+            self.0.done.load(Ordering::Relaxed),
+            self.0.total.load(Ordering::Relaxed),
+            stage,
+        )
+    }
+}
 
 /// Contexto compartido por todos los comandos.
 #[derive(Debug, Clone)]
@@ -16,6 +76,8 @@ pub struct Ctx {
     pub dry_run: bool,
     pub yes: bool,
     pub recursive: bool,
+    /// Progreso y cancelación (la interfaz lo observa; la CLI lo ignora).
+    pub progress: Progress,
 }
 
 impl Ctx {
@@ -57,6 +119,32 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn progress_reports_and_cancels() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..3 {
+            fs::write(dir.path().join(format!("pista {i}.mp3")), b"x").unwrap();
+        }
+        let ctx = Ctx {
+            root: dir.path().to_path_buf(),
+            dry_run: true,
+            yes: true,
+            recursive: false,
+            progress: Progress::default(),
+        };
+        let watcher = ctx.progress.clone();
+        // Sin cancelar: recorre todo y lo cuenta.
+        let _ = rename::run(&ctx);
+        let (done, total, stage) = watcher.snapshot();
+        assert_eq!((done, total), (3, 3));
+        assert_eq!(stage, "Renombrar");
+        // Cancelado: se detiene con error "cancelado".
+        watcher.cancel();
+        let err = rename::run(&ctx).unwrap_err();
+        assert!(err.to_string().contains("cancelado"));
+        assert_eq!(watcher.snapshot().0, 0);
+    }
+
+    #[test]
     fn recursive_scan_includes_subfolders_and_skips_internal_dirs() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("album")).unwrap();
@@ -75,6 +163,7 @@ mod tests {
             dry_run: true,
             yes: true,
             recursive: false,
+            progress: Progress::default(),
         };
         assert_eq!(base.mp3s(), vec![root.join("raiz.mp3")]);
 

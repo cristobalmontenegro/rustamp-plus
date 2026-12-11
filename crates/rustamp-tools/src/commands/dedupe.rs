@@ -157,7 +157,10 @@ pub fn run(ctx: &Ctx, automatic: bool) -> Result<()> {
 
     // ── Etapa 0: archivos dañados (ni etiquetas ni audio legibles) ──────────
     let mut remaining: Vec<PathBuf> = Vec::new();
+    ctx.progress.stage("Duplicados: revisar archivos", files.len());
     for path in files {
+        ctx.progress.check()?;
+        ctx.progress.inc();
         if !path.exists() {
             continue;
         }
@@ -228,7 +231,14 @@ pub fn run(ctx: &Ctx, automatic: bool) -> Result<()> {
     );
     let mut cache = AnalysisCache::load();
     let mut fingerprints: HashMap<PathBuf, Fingerprint> = HashMap::new();
+    ctx.progress.stage("Duplicados: huellas", remaining.len());
     for path in &remaining {
+        if ctx.progress.is_cancelled() {
+            // Lo ya calculado queda en la caché para la próxima vez.
+            let _ = cache.save();
+        }
+        ctx.progress.check()?;
+        ctx.progress.inc();
         match fingerprint_cached(path, &mut cache) {
             Some(fingerprint) => {
                 fingerprints.insert(path.clone(), fingerprint);
@@ -378,7 +388,10 @@ pub fn run_report(ctx: &Ctx, report_path: &Path) -> Result<()> {
 
     // Etapa 0: dañados (se incluyen en el informe para poder verlos).
     let mut remaining: Vec<PathBuf> = Vec::new();
+    ctx.progress.stage("Duplicados: revisar archivos", files.len());
     for path in files {
+        ctx.progress.check()?;
+        ctx.progress.inc();
         if !path.exists() {
             continue;
         }

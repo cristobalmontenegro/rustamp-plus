@@ -50,6 +50,7 @@ pub fn run_with_cli(cli: Cli) -> Result<()> {
         dry_run: cli.dry_run,
         yes: cli.yes,
         recursive: cli.recursive,
+        progress: Default::default(),
     };
 
     let command = cli.command.unwrap_or(Command::Menu);
