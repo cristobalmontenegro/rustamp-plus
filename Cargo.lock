@@ -3328,6 +3328,7 @@ dependencies = [
  "rustamp-tools",
  "serde_json",
  "softbuffer",
+ "toml 0.8.2",
  "tracing",
  "walkdir",
  "winit",
