@@ -9,7 +9,7 @@ Entre comillas, las palabras del usuario.
 
 | # | Pedido | Estado |
 |---|--------|--------|
-| 1 | Ordenar la carpeta, lo que no sirve a `old/` ("limpia lo que no sirve, ponerlo quizás en carpeta old, para luego bajo confirmación poder mandarlo a volar"); repo git privado + CI en Linux/Windows/macOS | ✅ (repo `cristobalmontenegro/rustamp-plus`; `old/` espera confirmación para borrarse) |
+| 1 | Ordenar la carpeta, lo que no sirve a `old/` ("limpia lo que no sirve, ponerlo quizás en carpeta old, para luego bajo confirmación poder mandarlo a volar"); repo git privado + CI en Linux/Windows/macOS | ✅ (repo `cristobalmontenegro/rustamp-plus`; `old/` borrado el 2026-12-11 con tu visto bueno: copias de RustAMP eliminadas; MusicManager respaldado en el repo privado `cristobalmontenegro/music-manager-rs` y movido a `RustAMP+/MusicManager/`) |
 | 2 | Reversa a mitad de canción: "debería reproducir hacia atrás desde el punto donde se elige y la barra de progreso viajar hacia atrás también" | ✅ (activar) |
 | 3 | Reversa al quitarla: "se corta por un instante y continúa, el efecto de continuidad no se consigue" | ✅ la pista queda en memoria y solo cambia el sentido de lectura (sin reabrir ni vaciar buffers) |
 | 4 | Una sola entrada en la barra de tareas: "en winamp eran 3 ventanas, pero no salían 3 iconos en la barra de programas" | ✅ |
@@ -28,7 +28,6 @@ Entre comillas, las palabras del usuario.
 | 17 | "terminar los pendientes", "documenta todo", "push y commit las veces que necesites, mejor versiones probadas" | ✅ este documento + `docs/RESUMEN-NOCHE.md` |
 
 ### ❓ Decisiones pendientes del usuario
-- Borrar `old/` (~20 GB): solo con tu confirmación. Ver `old/LEEME.md`.
 - Paneles como ventanas separadas (estilo Winamp) se mantienen; si prefieres una sola ventana, decirlo.
 
 ## 0️⃣ Inmediatas — Funcionalidad real en las ventanas ⚙️

@@ -51,6 +51,6 @@ La lista completa con el estado de cada pedido está en
 
 ## Decisiones que te tocan
 
-- **Borrar `old/`** (~20 GB): no lo toqué. Dime si se puede borrar.
+- ~~Borrar `old/`~~ hecho el 2026-12-11: borré las copias de RustAMP; MusicManager quedó respaldado en `cristobalmontenegro/music-manager-rs` (privado) y en `RustAMP+/MusicManager/`.
 - Ventanas separadas estilo Winamp (una sola entrada en la barra de
   tareas): se quedan así salvo que prefieras una sola ventana.
