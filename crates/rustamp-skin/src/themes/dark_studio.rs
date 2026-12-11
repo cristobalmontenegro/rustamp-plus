@@ -2424,14 +2424,26 @@ impl Theme for DarkStudioTheme {
             scale_ratio,
             ACCENT,
         );
-        self.draw(
-            &mut img,
-            su(layout::PAD as u32, s),
-            su(layout::SCALE_Y as u32 + 14, s),
-            "50%        100%       200%       300%",
-            image::Rgba(MUTED),
-            s,
-        );
+        // Marcas en su posición real sobre la barra (antes iban espaciadas
+        // a ojo y 300% quedaba a mitad de camino).
+        let track_x = su(layout::PAD as u32, s);
+        let track_w = su(SETTINGS_W as u32 - 2 * layout::PAD as u32, s);
+        for pct in [50u32, 100, 200, 300] {
+            let label = format!("{pct}%");
+            let lw = self.measure(&label, s, ui_font::TextSize::Caption);
+            let cx = track_x + (track_w as u64 * (pct - 50) as u64 / 250) as u32;
+            let x = cx.saturating_sub(lw / 2).clamp(track_x, track_x + track_w - lw);
+            ui_font::draw_text_sized(
+                self.typeface(),
+                &mut img,
+                x,
+                su(layout::SCALE_Y as u32 + 14, s),
+                &label,
+                image::Rgba(MUTED),
+                s,
+                ui_font::TextSize::Caption,
+            );
+        }
 
         let _ = h;
         img

@@ -132,6 +132,14 @@ mod layout {
     pub const TOOL_BTN_W: u32 = 72;
     pub const TOOL_GAP: u32 = 8;
     pub const TOOL_X0: u32 = 8;
+    /// Velocidad en la fila de herramientas: [-] 1.00x [+] PITCH.
+    pub const SPEED_DOWN_X: i32 = 168;
+    pub const SPEED_LCD_X: i32 = 183;
+    pub const SPEED_LCD_W: i32 = 38;
+    pub const SPEED_UP_X: i32 = 223;
+    pub const SPEED_BTN_W: i32 = 13;
+    pub const PITCH_X: i32 = 240;
+    pub const PITCH_W: i32 = 27;
     /// Botón de reversa junto al transporte.
     pub const REVERSE_X: i32 = 125;
     pub const REVERSE_W: i32 = 20;
@@ -586,6 +594,14 @@ impl RustampClassicTheme {
             h: tool_h,
             button: SkinButton::NormalizeToggle,
         });
+        for (x, w, button) in [
+            (layout::SPEED_DOWN_X, layout::SPEED_BTN_W, SkinButton::SpeedDown),
+            (layout::SPEED_LCD_X, layout::SPEED_LCD_W, SkinButton::SpeedReset),
+            (layout::SPEED_UP_X, layout::SPEED_BTN_W, SkinButton::SpeedUp),
+            (layout::PITCH_X, layout::PITCH_W, SkinButton::TogglePitchLock),
+        ] {
+            r.push(HitRegion { x: sx(x, s), y: tool_y, w: sx(w, s), h: tool_h, button });
+        }
         r
     }
 
@@ -1254,6 +1270,47 @@ impl Theme for RustampClassicTheme {
                 s,
             );
         }
+
+        // Velocidad: [-] 1.00x [+] y PITCH (tono constante), como en Dark Studio.
+        let ink = |on: bool| {
+            let c = if on { INK_ON } else { INK };
+            image::Rgba([c[0], c[1], c[2], 255])
+        };
+        for (x, label) in [(layout::SPEED_DOWN_X, "-"), (layout::SPEED_UP_X, "+")] {
+            let bx = su(x as u32, s);
+            let bw = su(layout::SPEED_BTN_W as u32, s);
+            Self::button(&mut img, bx, tool_y, bw, tool_h, false);
+            self.draw_caption(
+                &mut img,
+                self.centered_caption_x(bx, bw, label, s),
+                tool_y + su(4, s),
+                label,
+                ink(false),
+                s,
+            );
+        }
+        let (lx, lw) = (su(layout::SPEED_LCD_X as u32, s), su(layout::SPEED_LCD_W as u32, s));
+        Self::bevel_down(&mut img, lx, tool_y, lw, tool_h, LCD_BG);
+        let speed = format!("{:.2}x", ctx.playback_rate);
+        let off_normal = (ctx.playback_rate - 1.0).abs() > 0.004;
+        self.draw_caption(
+            &mut img,
+            self.centered_caption_x(lx, lw, &speed, s),
+            tool_y + su(4, s),
+            &speed,
+            image::Rgba(if off_normal { LCD_FG } else { LCD_DIM }),
+            s,
+        );
+        let (px, pw) = (su(layout::PITCH_X as u32, s), su(layout::PITCH_W as u32, s));
+        Self::button(&mut img, px, tool_y, pw, tool_h, ctx.pitch_lock);
+        self.draw_caption(
+            &mut img,
+            self.centered_caption_x(px, pw, "PITCH", s),
+            tool_y + su(4, s),
+            "PITCH",
+            ink(ctx.pitch_lock),
+            s,
+        );
 
         // Seek
         let ratio = if ctx.duration_ms > 0 {
@@ -2082,7 +2139,7 @@ impl Theme for RustampClassicTheme {
             su(8, s),
             su(53, s),
             "Theme",
-            image::Rgba(FACE_LT),
+            image::Rgba(TITLE_ACT),
             s,
         );
 
@@ -2112,7 +2169,7 @@ impl Theme for RustampClassicTheme {
             su(8, s),
             su(layout::SET_SCALE_Y as u32 - 16, s),
             &format!("UI Scale  {}%", ctx.ui_scale_setting),
-            image::Rgba(FACE_LT),
+            image::Rgba(TITLE_ACT),
             s,
         );
         let scale_ratio = ((ctx.ui_scale_setting.saturating_sub(50)) as f64) / 250.0;
@@ -2125,14 +2182,22 @@ impl Theme for RustampClassicTheme {
             scale_ratio,
             true,
         );
-        self.draw_caption(
-            &mut img,
-            su(8, s),
-            su(layout::SET_SCALE_Y as u32 + 14, s),
-            "50%        100%       200%       300%",
-            image::Rgba(FACE_LT),
-            s,
-        );
+        let track_x = su(8, s);
+        let track_w = w - su(16, s);
+        for pct in [50u32, 100, 200, 300] {
+            let label = format!("{pct}%");
+            let lw = self.caption_width(&label, s);
+            let cx = track_x + (track_w as u64 * (pct - 50) as u64 / 250) as u32;
+            let x = cx.saturating_sub(lw / 2).clamp(track_x, track_x + track_w - lw);
+            self.draw_caption(
+                &mut img,
+                x,
+                su(layout::SET_SCALE_Y as u32 + 14, s),
+                &label,
+                image::Rgba(TITLE_ACT),
+                s,
+            );
+        }
 
         let _ = h;
         img

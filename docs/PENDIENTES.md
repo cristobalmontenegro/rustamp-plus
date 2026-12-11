@@ -17,14 +17,14 @@ Entre comillas, las palabras del usuario.
 | 6 | Velocidad: "se puede cada 1? … se puede llegar a 0? se puede llegar a más de 2X?" → paso 0.01×, Shift 0.10×, rango 0.10–4.00× (0× = pausa, no se permite) | ✅ (pero ver #7) |
 | 7 | Regresión: "cambiar la speed up o down hace que se vuelva loca la reproducción, se corta y no está funcionando" | ✅ el cambio se aplica en caliente con rampa de ~30 ms; ya no se reconstruye el resampler en cada paso |
 | 8 | Persistencia total: "al cerrar y volver a abrir, se pierde la posición del volumen y del balance… si cierras y vuelves a abrir todo debería estar como antes" | ✅ `session.json` (velocidad, pitch, repetir, mezcla, normalizar, BPM sync, EQ, ventanas abiertas y posiciones, tamaño de playlist, pestaña de ajustes, pista y posición en pausa) + config/playlists con escritura atómica y autoguardado cada 3 s; ventanas fuera de pantalla vuelven a una visible. La reversa no se restaura a propósito |
-| 9 | Layout: "dependiendo del tema, las ventanas deberían tener mismo ancho, se descuajeringan"; "en el tema classic hay montones montados sobre otros"; "arreglar todo es bastante caótico" | 🔧 (anchos iguales, columna acoplada sin huecos, Classic reordenado, EQ legible, Theme en Settings, recuadros vacíos: hechos; falta PREFS de Classic y revisión final) |
+| 9 | Layout: "dependiendo del tema, las ventanas deberían tener mismo ancho, se descuajeringan"; "en el tema classic hay montones montados sobre otros"; "arreglar todo es bastante caótico" | ✅ anchos iguales por tema, columna acoplada sin huecos (solo ventanas alineadas), Classic reordenado sin solapes, EQ legible, etiqueta Theme en Settings, sin recuadros vacíos, PREFS de Classic legible, marcas 50/100/200/300 % en su sitio real |
 | 10 | Tema Pixel: símbolos que salían como "0" (−, ▾) | ✅ (sustitución + test que revisa todos los textos) |
 | 11 | Presets de ecualizador: "al igual que en winamp, ofrecer una lista de presets de equalizer? habían varios" (lista propia + guardar/borrar presets del usuario) | ✅ botón Presets/PRESETS en el EQ de los 3 temas → menú con 18 presets incluidos, "Mis presets" (guardar el actual con nombre, borrar con doble clic en x → ?), se guardan en `eq_presets.json`; el último elegido se recuerda |
 | 12 | Programas externos: "¿qué alternativas hay? ¿rehacerlos en Rust?" → ffmpeg (LUFS) → ebur128, bpm → detector en Rust, fpcalc → rusty-chromaprint (revisar licencia); spotdl queda como externo opcional | ⏳ |
 | 13 | Barra de progreso + cancelar en análisis y acciones de biblioteca | ⏳ |
 | 14 | Crossfade solapado real entre dos pistas | ⏳ |
 | 15 | Funciones de la GUI de MusicManager que faltan: formularios de Descarga y Credenciales en Tools, pantalla para escuchar duplicados y elegir, espectrograma, teclas multimedia (multiplataforma, no evdev) | ⏳ |
-| 16 | Classic: control de Pitch e icono de Normalize como en Dark Studio | ⏳ |
+| 16 | Classic: control de Pitch e icono de Normalize como en Dark Studio | ✅ Classic tiene ahora `[-] 1.00x [+] PITCH` en la fila de herramientas (clic en el número = 1.00x); Normalize sigue como botón de texto al estilo Classic |
 | 17 | "terminar los pendientes", "documenta todo", "push y commit las veces que necesites, mejor versiones probadas" | 🔧 (este documento) |
 
 ### ❓ Decisiones pendientes del usuario
