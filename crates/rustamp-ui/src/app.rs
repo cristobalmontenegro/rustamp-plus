@@ -23,6 +23,7 @@ use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Icon, ResizeDirection, Window, WindowId};
+#[cfg(target_os = "linux")]
 use winit::platform::x11::WindowAttributesExtX11;
 
 use crate::dialog::DialogService;
@@ -660,10 +661,13 @@ impl RustampApp {
             .with_resizable(kind == WinKind::Playlist)
             .with_inner_size(LogicalSize::new(size.width, size.height))
             .with_position(self.main_pos)
-            .with_window_icon(app_icon.clone())
-            // All RustAMP windows share WM_CLASS / Wayland app_id so the
-            // desktop groups them as a single app (one entry in Alt+Tab / dock).
-            .with_name("rustamp", "RustAMP");
+            .with_window_icon(app_icon.clone());
+        // All RustAMP windows share WM_CLASS / Wayland app_id so the
+        // desktop groups them as a single app (one entry in Alt+Tab / dock).
+        #[cfg(target_os = "linux")]
+        {
+            attrs = attrs.with_name("rustamp", "RustAMP");
+        }
         if kind == WinKind::Playlist {
             attrs = attrs.with_min_inner_size(LogicalSize::new(
                 MIN_PL_W.saturating_mul(scale) / 100,
