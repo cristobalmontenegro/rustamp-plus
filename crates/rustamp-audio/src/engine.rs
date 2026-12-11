@@ -207,6 +207,8 @@ struct PlaybackContext {
     /// Apertura (gen) que debe conservar la posición actual al instalarse
     /// (cambio de sentido a mitad de pista).
     keep_position_gen: Option<u64>,
+    /// Apertura en pausa en una posición (gen, ms): ver `CueTrack`.
+    cue: Option<(u64, u64)>,
 }
 
 impl PlaybackContext {
@@ -228,6 +230,7 @@ impl PlaybackContext {
             mem: false,
             reverse_total_frames: 0,
             keep_position_gen: None,
+            cue: None,
         }
     }
 
@@ -266,7 +269,6 @@ impl PlaybackContext {
         let sample_rate = decoder.spec.rate;
         let channels = decoder.spec.channels.count().max(1);
         self.position_samples = 0;
-        self.paused = false;
         self.sample_rate = sample_rate;
         self.channels = channels;
         self.pcm_buffer.clear();
@@ -757,6 +759,19 @@ fn handle_command(
             let _ = ctx.lock().seek_ms(new_pos);
             *state.position_ms.write() = new_pos;
         }
+        PlayerCommand::CueTrack(location, ms) => {
+            let reverse = ctx.lock().reverse_requested;
+            let gen = start_open(state, open_tx, open_gen, location, reverse);
+            {
+                let mut c = ctx.lock();
+                c.paused = true;
+                c.cue = Some((gen, ms));
+            }
+            playing.store(false, Ordering::Release);
+            *state.position_ms.write() = ms;
+            *state.playback_state.write() = PlaybackState::Paused;
+            let _ = event_tx.send(PlaybackEvent::StateChanged(PlaybackState::Paused));
+        }
         PlayerCommand::LoadTrack(location) => {
             let reverse = ctx.lock().reverse_requested;
             start_open(state, open_tx, open_gen, location, reverse);
@@ -899,12 +914,18 @@ fn apply_open_result(
                 let keep = c.keep_position_gen == Some(gen);
                 let prev_ms = c.position_ms();
                 c.keep_position_gen = None;
+                let cue = c.cue.take().filter(|(g, _)| *g == gen).map(|(_, ms)| ms);
                 let result = c.install_decoder(decoder, title, reversed);
-                if keep {
+                if let Some(ms) = cue {
+                    let _ = c.seek_ms(ms);
+                    *state.position_ms.write() = c.position_ms();
+                } else if keep {
                     // Cambio de sentido: seguir desde donde estaba.
                     c.continue_at_ms(prev_ms);
                     *state.position_ms.write() = prev_ms;
                 } else {
+                    // Pista nueva (siguiente, doble clic…): empieza a sonar.
+                    c.paused = false;
                     *state.position_ms.write() = c.position_ms();
                 }
                 result
@@ -918,7 +939,8 @@ fn apply_open_result(
                     entry.duration_ms = Some(duration_ms);
                 }
             }
-            playing.store(true, Ordering::Release);
+            let paused = ctx.lock().paused;
+            playing.store(!paused, Ordering::Release);
             let _ = event_tx.send(PlaybackEvent::TrackChanged {
                 index,
                 location,

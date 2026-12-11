@@ -708,7 +708,7 @@ impl PlaylistLibrary {
         }
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-        std::fs::write(path, text)
+        crate::session::write_atomic(&path, text.as_bytes())
     }
 }
 

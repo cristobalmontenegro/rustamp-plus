@@ -39,6 +39,9 @@ pub enum PlayerCommand {
     SetVolume(u8),
     SetBalance(u8),
     LoadTrack(MediaLocation),
+    /// Abre la pista en pausa en la posición dada (retomar la sesión al
+    /// arrancar, sin empezar a sonar).
+    CueTrack(MediaLocation, u64),
     LoadPlaylist(Vec<MediaLocation>),
     SetShuffle(bool),
     SetRepeat(RepeatMode),

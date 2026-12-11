@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use rustamp_audio::AudioEngineHandle;
 use rustamp_core::dev::{DevCommand, DevRequest, DevResponse};
 use rustamp_core::events::{PlaybackEvent, PlaybackState, PlayerCommand, TimeDisplayMode};
-use rustamp_core::{dev_trace, is_dev_mode, AppConfig};
+use rustamp_core::{dev_trace, is_dev_mode, AppConfig, MediaLocation, SessionState, WindowState};
 use rustamp_core::player::PlayerStateMachine;
 use rustamp_skin::hit_test::{SkinButton, WindowKind};
 use rustamp_skin::icons::{IconAtlas, IconId};
@@ -274,6 +274,19 @@ pub struct RustampApp {
     /// Tras un cambio de foco de la principal se vigila un rato si se
     /// minimizó/restauró (el estado del WM llega con algo de retraso).
     minimize_watch_until: Option<Instant>,
+    /// Última sesión guardada en disco (para guardar solo si algo cambió).
+    session_saved: Option<SessionState>,
+    /// Próxima comprobación de cambios para el guardado automático.
+    session_check_at: Instant,
+    /// Ventanas visibles al cerrar la última vez (se abren al arrancar).
+    restore_visible: Option<Vec<WinKind>>,
+    /// Pista y posición a retomar (en pausa) al arrancar.
+    resume_track: Option<(String, u64)>,
+    /// Preset de EQ elegido por última vez.
+    eq_preset: Option<String>,
+    /// Última copia guardada de config.toml / playlists.json (texto).
+    config_saved_text: String,
+    library_saved_text: String,
     /// User-resized playlist inner size (physical px), when set.
     playlist_custom_size: Option<PhysicalSize<u32>>,
     /// Overlay icons (context menu stars, etc.) — themed via tint, not unicode glyphs.
@@ -357,7 +370,7 @@ impl RustampApp {
         dev_rx: Option<Receiver<DevRequest>>,
     ) -> Self {
         let doublesize = state.config.read().doublesize;
-        Self {
+        let mut app = Self {
             state,
             audio,
             theme,
@@ -399,6 +412,13 @@ impl RustampApp {
             minimized_panels: None,
             speed_hold: None,
             minimize_watch_until: None,
+            session_saved: None,
+            session_check_at: Instant::now() + Duration::from_secs(5),
+            restore_visible: None,
+            resume_track: None,
+            eq_preset: None,
+            config_saved_text: String::new(),
+            library_saved_text: String::new(),
             dirty_mix: true,
             settings_tab: 0,
             playlist_custom_size: None,
@@ -435,6 +455,255 @@ impl RustampApp {
             tools_running: false,
             tools_result_rx: None,
             pending_tools_folder_rx: None,
+        };
+        app.apply_session(SessionState::load());
+        app
+    }
+
+    fn kind_key(kind: WinKind) -> &'static str {
+        match kind {
+            WinKind::Main => "main",
+            WinKind::Playlist => "playlist",
+            WinKind::Eq => "eq",
+            WinKind::Settings => "settings",
+            WinKind::Tools => "tools",
+            WinKind::Speed => "speed",
+            WinKind::Analysis => "analysis",
+            WinKind::Reverse => "reverse",
+        }
+    }
+
+    const ALL_KINDS: [WinKind; 8] = [
+        WinKind::Main,
+        WinKind::Playlist,
+        WinKind::Eq,
+        WinKind::Settings,
+        WinKind::Tools,
+        WinKind::Speed,
+        WinKind::Analysis,
+        WinKind::Reverse,
+    ];
+
+    fn location_key(location: &MediaLocation) -> String {
+        match location {
+            MediaLocation::Local(path) => path.to_string_lossy().into_owned(),
+            MediaLocation::Remote(url) => url.clone(),
+        }
+    }
+
+    /// Restaura la sesión anterior: modos, EQ, velocidad, ventanas y pista.
+    /// La reversa no se restaura (arranca siempre hacia delante).
+    fn apply_session(&mut self, session: SessionState) {
+        self.playback_rate = session.playback_rate;
+        self.pitch_lock = session.pitch_lock;
+        self.mix_enabled = session.mix_enabled;
+        self.normalize_enabled = session.normalize_enabled;
+        self.normalize_target_lufs = session.normalize_target_lufs;
+        self.bpm_sync_enabled = session.bpm_sync_enabled;
+        self.bpm_sync_target_bpm = session.bpm_sync_target_bpm;
+        self.settings_tab = session.settings_tab;
+        self.eq_preset = session.eq_preset.clone();
+        *self.state.repeat.write() = session.repeat;
+        *self.state.time_display.write() = session.time_display;
+        *self.state.favorites_filter.write() = session.favorites_filter;
+        let mut eq = session.equalizer;
+        eq.crossfade_ms = self.state.config.read().crossfade_ms;
+        *self.state.equalizer.write() = eq;
+
+        // Motor: velocidad, pitch, mezcla y repetición.
+        self.audio.send(PlayerCommand::SetPitchLock(self.pitch_lock));
+        self.audio.send(PlayerCommand::SetPlaybackRate(self.playback_rate));
+        self.audio.send(PlayerCommand::SetRepeat(session.repeat));
+        let crossfade = if self.mix_enabled {
+            let ms = self.state.config.read().crossfade_ms;
+            if ms > 0 { ms } else { 3000 }
+        } else {
+            0
+        };
+        self.audio.send(PlayerCommand::SetCrossfadeMs(crossfade));
+        self.audio.send(PlayerCommand::SetEqualizer(eq));
+
+        if !session.windows.is_empty() {
+            let mut visible = Vec::new();
+            for kind in Self::ALL_KINDS {
+                let Some(w) = session.windows.get(Self::kind_key(kind)) else { continue };
+                let pos = PhysicalPosition::new(w.x, w.y);
+                if kind == WinKind::Main {
+                    self.main_pos = pos;
+                } else {
+                    self.window_pos.insert(kind, pos);
+                    if w.visible {
+                        visible.push(kind);
+                    }
+                }
+                if kind == WinKind::Playlist {
+                    if let (Some(width), Some(height)) = (w.width, w.height) {
+                        self.playlist_custom_size = Some(PhysicalSize::new(width, height));
+                    }
+                }
+            }
+            self.restore_visible = Some(visible);
+        }
+        self.resume_track = session.track.clone().map(|t| (t, session.position_ms));
+        self.session_saved = Some(session);
+        self.config_saved_text = toml::to_string(&*self.state.config.read()).unwrap_or_default();
+        self.library_saved_text = serde_json::to_string(&*self.state.playlist.read()).unwrap_or_default();
+    }
+
+    /// Foto del estado actual para `session.json`.
+    fn session_snapshot(&self) -> SessionState {
+        let mut windows = std::collections::BTreeMap::new();
+        for kind in Self::ALL_KINDS {
+            let open = self.windows.iter().find(|(_, ws)| ws.kind == kind);
+            let pos = match open {
+                Some((window, _)) => window.outer_position().ok(),
+                None => None,
+            }
+            .or_else(|| {
+                if kind == WinKind::Main {
+                    Some(self.main_pos)
+                } else {
+                    self.window_pos.get(&kind).copied()
+                }
+            });
+            let Some(pos) = pos else { continue };
+            // Solo si el usuario cambió el tamaño (distinto del del tema).
+            let size = if kind == WinKind::Playlist {
+                let (tw, th) =
+                    self.theme.window_size(Self::to_window_kind(kind), self.scale());
+                self.playlist_custom_size.filter(|s| (s.width, s.height) != (tw, th))
+            } else {
+                None
+            };
+            windows.insert(
+                Self::kind_key(kind).to_string(),
+                WindowState {
+                    x: pos.x,
+                    y: pos.y,
+                    visible: open.is_some_and(|(_, ws)| ws.visible),
+                    width: size.map(|s| s.width),
+                    height: size.map(|s| s.height),
+                },
+            );
+        }
+        let track = self.state.current_location.read().as_ref().map(Self::location_key);
+        let position_ms = if track.is_some() && self.playback_state != PlaybackState::Stopped {
+            *self.state.position_ms.read()
+        } else {
+            0
+        };
+        SessionState {
+            playback_rate: self.playback_rate,
+            pitch_lock: self.pitch_lock,
+            repeat: *self.state.repeat.read(),
+            time_display: *self.state.time_display.read(),
+            mix_enabled: self.mix_enabled,
+            normalize_enabled: self.normalize_enabled,
+            normalize_target_lufs: self.normalize_target_lufs,
+            bpm_sync_enabled: self.bpm_sync_enabled,
+            bpm_sync_target_bpm: self.bpm_sync_target_bpm,
+            favorites_filter: *self.state.favorites_filter.read(),
+            equalizer: *self.state.equalizer.read(),
+            eq_preset: self.eq_preset.clone(),
+            settings_tab: self.settings_tab,
+            windows,
+            track,
+            position_ms,
+        }
+    }
+
+    /// Guarda sesión, config y playlists si cambiaron (o siempre con `force`).
+    fn save_session(&mut self, force: bool) {
+        let snap = self.session_snapshot();
+        if force || self.session_saved.as_ref() != Some(&snap) {
+            if let Err(err) = snap.save() {
+                tracing::warn!(target: "rustamp_ui", error = %err, "failed to save session");
+            }
+            self.session_saved = Some(snap);
+        }
+        let cfg_text = toml::to_string(&*self.state.config.read()).unwrap_or_default();
+        if force || cfg_text != self.config_saved_text {
+            self.persist_config();
+            self.config_saved_text = cfg_text;
+        }
+        let lib_text = serde_json::to_string(&*self.state.playlist.read()).unwrap_or_default();
+        if force || lib_text != self.library_saved_text {
+            self.state.persist_library();
+            self.library_saved_text = lib_text;
+        }
+    }
+
+    /// Guardado automático cada pocos segundos (por si la app se cierra mal).
+    fn autosave_session(&mut self) {
+        if Instant::now() < self.session_check_at {
+            return;
+        }
+        self.session_check_at = Instant::now() + Duration::from_secs(3);
+        self.save_session(false);
+    }
+
+    /// Lleva las ventanas que quedaron fuera de las pantallas actuales
+    /// (monitor desconectado) a un sitio visible.
+    fn clamp_saved_positions(&mut self, event_loop: &ActiveEventLoop) {
+        let monitors: Vec<(i32, i32, u32, u32)> = event_loop
+            .available_monitors()
+            .map(|m| {
+                let p = m.position();
+                let s = m.size();
+                (p.x, p.y, s.width, s.height)
+            })
+            .collect();
+        let size = self.window_size(WinKind::Main);
+        let (x, y) = rustamp_core::clamp_to_monitors(
+            self.main_pos.x,
+            self.main_pos.y,
+            size.width,
+            size.height,
+            &monitors,
+        );
+        let (dx, dy) = (x - self.main_pos.x, y - self.main_pos.y);
+        self.main_pos = PhysicalPosition::new(x, y);
+        let kinds: Vec<WinKind> = self.window_pos.keys().copied().collect();
+        for kind in kinds {
+            let size = self.window_size(kind);
+            let pos = self.window_pos[&kind];
+            let fixed =
+                rustamp_core::clamp_to_monitors(pos.x, pos.y, size.width, size.height, &monitors);
+            if fixed != (pos.x, pos.y) {
+                // Fuera de pantalla: se mueve igual que la principal (así la
+                // columna acoplada llega entera) y luego se ajusta.
+                let (x, y) = rustamp_core::clamp_to_monitors(
+                    pos.x + dx,
+                    pos.y + dy,
+                    size.width,
+                    size.height,
+                    &monitors,
+                );
+                self.window_pos.insert(kind, PhysicalPosition::new(x, y));
+            }
+        }
+    }
+
+    /// Retoma la pista de la sesión anterior en pausa, si sigue en la lista.
+    fn resume_last_track(&mut self) {
+        let Some((key, ms)) = self.resume_track.take() else { return };
+        let location = {
+            let mut pl = self.state.playlist.write();
+            let found = pl
+                .entries()
+                .iter()
+                .position(|e| Self::location_key(&e.location) == key);
+            match found {
+                Some(index) => {
+                    pl.set_current(index);
+                    pl.entries().get(index).map(|e| e.location.clone())
+                }
+                None => None,
+            }
+        };
+        if let Some(location) = location {
+            self.audio.send(PlayerCommand::CueTrack(location, ms));
+            self.status_message = "Sesión restaurada (en pausa)".into();
         }
     }
 
@@ -484,8 +753,7 @@ impl RustampApp {
     }
 
     fn request_quit(&mut self, event_loop: &ActiveEventLoop) {
-        self.state.persist_library();
-        let _ = self.state.config.read().save();
+        self.save_session(true);
         // Shutdown + join owned by AudioEngineHandle::Drop after the loop returns.
         event_loop.exit();
     }
@@ -669,7 +937,12 @@ impl RustampApp {
         // hide and re-created on show (see `toggle_window`/`destroy_window`).
         // Wayland cannot hide a window (`set_visible` is a no-op there), so
         // hiding must mean destroying the window.
-        for kind in [WinKind::Main, WinKind::Playlist, WinKind::Eq] {
+        self.clamp_saved_positions(event_loop);
+        let kinds = match self.restore_visible.take() {
+            Some(visible) => std::iter::once(WinKind::Main).chain(visible).collect(),
+            None => vec![WinKind::Main, WinKind::Playlist, WinKind::Eq],
+        };
+        for kind in kinds {
             self.create_window(kind, event_loop);
         }
     }
@@ -2601,9 +2874,10 @@ impl RustampApp {
                     // Pegada al borde inferior, o montada encima (p. ej. tras
                     // un cambio de altura de la principal).
                     let bottom = prev.y + prev.h as i32;
+                    // Solo las alineadas a la izquierda con la de arriba: una
+                    // ventana suelta que se cruza (p. ej. Settings) no entra.
                     r.y > prev.y + tol && r.y <= bottom + tol
-                        && r.x < prev.x + prev.w as i32
-                        && prev.x < r.x + r.w as i32
+                        && (r.x - prev.x).abs() <= tol
                 })
                 .min_by_key(|(_, r)| (r.y, (r.x - prev.x).abs()));
             match next {
@@ -2680,6 +2954,12 @@ impl RustampApp {
             "eq_enabled": eq.enabled,
             "eq_preamp_db": eq.preamp_db,
             "eq_bands_db": eq.bands_db,
+            "playback_rate": self.playback_rate,
+            "pitch_lock": self.pitch_lock,
+            "mix_enabled": self.mix_enabled,
+            "reverse": self.reverse_enabled,
+            "theme": self.state.config.read().theme.clone(),
+            "settings_tab": self.settings_tab,
         })
     }
 
@@ -2691,6 +2971,10 @@ impl RustampApp {
         dev_trace!(target: "rustamp_ui", ?cmd, "execute dev command");
         match cmd {
             DevCommand::Ping => DevResponse::ok("pong"),
+            DevCommand::Quit => {
+                self.request_quit(event_loop);
+                DevResponse::ok("bye")
+            }
             DevCommand::Status => DevResponse::ok_data("status", self.dev_status_json()),
             DevCommand::LoadFile { path } => {
                 if !path.exists() {
@@ -4410,6 +4694,7 @@ impl ApplicationHandler<UiAction> for RustampApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         tracing::debug!(target: "rustamp_ui", "ApplicationHandler::resumed");
         self.create_windows(event_loop);
+        self.resume_last_track();
         // Reapila la columna acoplada con las alturas del tema actual (las
         // posiciones guardadas pueden venir de otro tamaño de ventana).
         self.resize_all_windows();
@@ -4690,6 +4975,7 @@ impl ApplicationHandler<UiAction> for RustampApp {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.sync_panels_with_main_minimized();
         self.repeat_speed_hold();
+        self.autosave_session();
         self.poll_audio();
         self.poll_file_dialogs();
         self.poll_dev_commands(event_loop);
@@ -4709,7 +4995,8 @@ impl ApplicationHandler<UiAction> for RustampApp {
         if self.needs_ui_tick() {
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + UI_TICK));
         } else {
-            event_loop.set_control_flow(ControlFlow::Wait);
+            // Despierta para el guardado automático aunque no haya actividad.
+            event_loop.set_control_flow(ControlFlow::WaitUntil(self.session_check_at));
         }
 
         // Cap paint rate. Paint only via RedrawRequested (not here) so input can

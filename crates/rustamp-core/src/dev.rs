@@ -98,6 +98,8 @@ pub enum DevCommand {
     RescanLibrary,
     /// Dev/testing: enable/disable pitch lock (constant pitch).
     SetPitchLock { enabled: bool },
+    /// Dev/testing: salir como al cerrar la ventana (guarda la sesión).
+    Quit,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

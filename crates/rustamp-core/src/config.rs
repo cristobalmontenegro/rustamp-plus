@@ -132,6 +132,6 @@ impl AppConfig {
         let mut out = self.clone();
         out.legacy_ui_scale = None;
         out.ui_scale_calib = Self::UI_SCALE_CALIB;
-        std::fs::write(path, toml::to_string_pretty(&out).unwrap())
+        crate::session::write_atomic(&path, toml::to_string_pretty(&out).unwrap().as_bytes())
     }
 }

@@ -11,12 +11,12 @@ Entre comillas, las palabras del usuario.
 |---|--------|--------|
 | 1 | Ordenar la carpeta, lo que no sirve a `old/` ("limpia lo que no sirve, ponerlo quizás en carpeta old, para luego bajo confirmación poder mandarlo a volar"); repo git privado + CI en Linux/Windows/macOS | ✅ (repo `cristobalmontenegro/rustamp-plus`; `old/` espera confirmación para borrarse) |
 | 2 | Reversa a mitad de canción: "debería reproducir hacia atrás desde el punto donde se elige y la barra de progreso viajar hacia atrás también" | ✅ (activar) |
-| 3 | Reversa al quitarla: "se corta por un instante y continúa, el efecto de continuidad no se consigue" | ⏳ |
+| 3 | Reversa al quitarla: "se corta por un instante y continúa, el efecto de continuidad no se consigue" | ✅ la pista queda en memoria y solo cambia el sentido de lectura (sin reabrir ni vaciar buffers) |
 | 4 | Una sola entrada en la barra de tareas: "en winamp eran 3 ventanas, pero no salían 3 iconos en la barra de programas" | ✅ |
 | 5 | Minimizar: "se minimiza programa pero deja las ventanas EQ y Playlist en ventana" | ✅ |
 | 6 | Velocidad: "se puede cada 1? … se puede llegar a 0? se puede llegar a más de 2X?" → paso 0.01×, Shift 0.10×, rango 0.10–4.00× (0× = pausa, no se permite) | ✅ (pero ver #7) |
-| 7 | Regresión: "cambiar la speed up o down hace que se vuelva loca la reproducción, se corta y no está funcionando" | 🔧 |
-| 8 | Persistencia total: "al cerrar y volver a abrir, se pierde la posición del volumen y del balance… si cierras y vuelves a abrir todo debería estar como antes" | ⏳ |
+| 7 | Regresión: "cambiar la speed up o down hace que se vuelva loca la reproducción, se corta y no está funcionando" | ✅ el cambio se aplica en caliente con rampa de ~30 ms; ya no se reconstruye el resampler en cada paso |
+| 8 | Persistencia total: "al cerrar y volver a abrir, se pierde la posición del volumen y del balance… si cierras y vuelves a abrir todo debería estar como antes" | ✅ `session.json` (velocidad, pitch, repetir, mezcla, normalizar, BPM sync, EQ, ventanas abiertas y posiciones, tamaño de playlist, pestaña de ajustes, pista y posición en pausa) + config/playlists con escritura atómica y autoguardado cada 3 s; ventanas fuera de pantalla vuelven a una visible. La reversa no se restaura a propósito |
 | 9 | Layout: "dependiendo del tema, las ventanas deberían tener mismo ancho, se descuajeringan"; "en el tema classic hay montones montados sobre otros"; "arreglar todo es bastante caótico" | 🔧 (anchos iguales, columna acoplada sin huecos, Classic reordenado, EQ legible, Theme en Settings, recuadros vacíos: hechos; falta PREFS de Classic y revisión final) |
 | 10 | Tema Pixel: símbolos que salían como "0" (−, ▾) | ✅ (sustitución + test que revisa todos los textos) |
 | 11 | Presets de ecualizador: "al igual que en winamp, ofrecer una lista de presets de equalizer? habían varios" (lista propia + guardar/borrar presets del usuario) | ⏳ |
