@@ -66,6 +66,8 @@ pub enum SkinButton {
     ReverseToggle,
     /// Crossfade duration in milliseconds.
     SetCrossfade(u32),
+    /// Crossfade duration slider (0–30 s) in Settings → Mix.
+    CrossfadeSlider,
     /// Library action from the Tools window (index into the action list).
     LibraryAction(usize),
     /// Choose the folder the library actions operate on.

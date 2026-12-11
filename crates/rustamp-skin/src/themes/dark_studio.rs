@@ -22,6 +22,8 @@ pub const EQ_W: u32 = MAIN_W;
 pub const EQ_H: u32 = 141;
 pub const SETTINGS_W: u32 = 300;
 pub const SETTINGS_H: u32 = 252;
+/// Settings → Mix: y de la barra de crossfade.
+const MIX_SLIDER_Y: i32 = 140;
 pub const TOOLS_W: u32 = 420;
 pub const TOOLS_H: u32 = 320;
 
@@ -974,15 +976,14 @@ impl DarkStudioTheme {
                 h: sx(18, s),
                 button: SkinButton::ToggleMixButton,
             });
-            for value in 0..=6_u32 {
-                r.push(HitRegion {
-                    x: sx(layout::PAD + 60 + value as i32 * 38, s),
-                    y: sx(134, s),
-                    w: sx(34, s),
-                    h: sx(22, s),
-                    button: SkinButton::SetCrossfade(value * 1000),
-                });
-            }
+            // Barra continua 0–30 s (zona alta para acertar fácil).
+            r.push(HitRegion {
+                x: sx(layout::PAD, s),
+                y: sx(MIX_SLIDER_Y - 6, s),
+                w: sx(SETTINGS_W as i32 - 2 * layout::PAD, s),
+                h: sx(layout::SCALE_H + 12, s),
+                button: SkinButton::CrossfadeSlider,
+            });
         } else if tab == 2 {
             // Normalize: on/off + objetivos en LUFS.
             r.push(HitRegion {
@@ -2244,35 +2245,58 @@ impl Theme for DarkStudioTheme {
             };
 
             if is_mix {
-                for value in 0..=6_u32 {
-                    let x = su((layout::PAD + 60 + value as i32 * 38) as u32, s);
-                    let selected = selected_idx == value as usize;
-                    let bg = if selected { ACCENT } else { PANEL2 };
-                    Self::rounded_fill(
+                let _ = selected_idx;
+                // Valor actual a la derecha de "Duration".
+                let label = crate::theme::crossfade_label(ctx.crossfade_ms);
+                let lw = self.measure(&label, s, ui_font::TextSize::Body);
+                self.draw(
+                    &mut img,
+                    w - su(layout::PAD as u32, s) - lw,
+                    opts_y,
+                    &label,
+                    image::Rgba(TEXT),
+                    s,
+                );
+                let track_x = su(layout::PAD as u32, s);
+                let track_w = su(SETTINGS_W - 2 * layout::PAD as u32, s);
+                Self::hslider(
+                    &mut img,
+                    track_x,
+                    su(MIX_SLIDER_Y as u32, s),
+                    track_w,
+                    su(layout::SCALE_H as u32, s),
+                    ctx.crossfade_ms.min(30_000) as f64 / 30_000.0,
+                    ACCENT,
+                );
+                for sec in [0u32, 5, 10, 15, 20, 25, 30] {
+                    let label = format!("{sec}s");
+                    let lw = self.measure(&label, s, ui_font::TextSize::Caption);
+                    let cx = track_x + (track_w as u64 * sec as u64 / 30) as u32;
+                    let x = cx.saturating_sub(lw / 2).clamp(track_x, track_x + track_w - lw);
+                    ui_font::draw_text_sized(
+                        self.typeface(),
                         &mut img,
                         x,
-                        su(134, s),
-                        su(34, s),
-                        su(22, s),
-                        su(4, s),
-                        bg,
-                    );
-                    self.draw_centered(
-                        &mut img,
-                        x,
-                        su(138, s),
-                        su(34, s),
-                        &format!("{value}s"),
-                        image::Rgba(if selected { [18, 20, 26, 255] } else { TEXT }),
+                        su(MIX_SLIDER_Y as u32 + 14, s),
+                        &label,
+                        image::Rgba(MUTED),
                         s,
-                        ui_font::TextSize::Body,
+                        ui_font::TextSize::Caption,
                     );
                 }
                 self.draw(
                     &mut img,
                     su(layout::PAD as u32, s),
-                    su(168, s),
-                    "Fade in / out at track edges",
+                    su(MIX_SLIDER_Y as u32 + 34, s),
+                    "Next track starts under the current one",
+                    image::Rgba(MUTED),
+                    s,
+                );
+                self.draw(
+                    &mut img,
+                    su(layout::PAD as u32, s),
+                    su(MIX_SLIDER_Y as u32 + 50, s),
+                    "Drag, click or scroll · 0 = off",
                     image::Rgba(MUTED),
                     s,
                 );
@@ -2562,6 +2586,10 @@ impl Theme for DarkStudioTheme {
         let ratio = ((y as i32 - bar_y as i32) as f64 / list_h.max(1) as f64).clamp(0.0, 1.0);
         let _ = rows;
         (ratio * max_scroll as f64).round() as usize
+    }
+    fn crossfade_ms_from_x(&self, x: i32, scale: u32) -> u32 {
+        let ratio = Self::ratio_x(x, layout::PAD, SETTINGS_W as i32 - 2 * layout::PAD, scale);
+        crate::theme::crossfade_ms_from_ratio(ratio)
     }
     fn ui_scale_from_x(&self, x: i32, scale: u32) -> u32 {
         let ratio = Self::ratio_x(

@@ -753,8 +753,9 @@ fn audio_thread(
             // Mezcla solapada: al entrar en los últimos `crossfade_ms` de la
             // pista, la siguiente empieza a sonar por debajo.
             if playing.load(Ordering::Acquire) {
-                let fade_ms = state.config.read().crossfade_ms;
                 let dur = *state.duration_ms.read();
+                // En pistas cortas la mezcla dura como mucho un tercio de la pista.
+                let fade_ms = state.config.read().crossfade_ms.min((dur / 3) as u32);
                 let start = {
                     let c = ctx.lock();
                     fade_ms > 0
@@ -763,7 +764,7 @@ fn audio_thread(
                         && !c.reverse
                         && !c.mem
                         && c.decoder.is_some()
-                        && dur > (fade_ms as u64) * 2
+                        && fade_ms >= 200
                         && c.position_ms() + fade_ms as u64 >= dur
                         && has_next_track(&state)
                 };

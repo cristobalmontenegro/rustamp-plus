@@ -33,6 +33,8 @@ pub const EQ_W: u32 = 275;
 pub const EQ_H: u32 = 102;
 pub const SETTINGS_W: u32 = 300;
 pub const SETTINGS_H: u32 = 252;
+/// Settings → Mix: y de la barra de crossfade.
+const CLASSIC_MIX_SLIDER_Y: i32 = 126;
 pub const TOOLS_W: u32 = 420;
 pub const TOOLS_H: u32 = 320;
 
@@ -945,15 +947,13 @@ impl RustampClassicTheme {
                 h: sx(22, s),
                 button: SkinButton::ToggleMixButton,
             });
-            for value in 0..=6_u32 {
-                r.push(HitRegion {
-                    x: sx(8 + 60 + value as i32 * 36, s),
-                    y: sx(122, s),
-                    w: sx(32, s),
-                    h: sx(20, s),
-                    button: SkinButton::SetCrossfade(value * 1000),
-                });
-            }
+            r.push(HitRegion {
+                x: sx(8, s),
+                y: sx(CLASSIC_MIX_SLIDER_Y - 6, s),
+                w: sx(SETTINGS_W as i32 - 16, s),
+                h: sx(22, s),
+                button: SkinButton::CrossfadeSlider,
+            });
         } else if tab == 2 {
             // Normalize: on/off + objetivos en LUFS.
             r.push(HitRegion {
@@ -2031,22 +2031,37 @@ impl Theme for RustampClassicTheme {
             );
 
             if is_mix {
-                let seconds = ctx.crossfade_ms / 1000;
-                for value in 0..=6_u32 {
-                    let x = 8 + 60 + value as i32 * 36;
-                    Self::button(
+                let label = crate::theme::crossfade_label(ctx.crossfade_ms);
+                let lw = self.caption_width(&label, s);
+                self.draw(
+                    &mut img,
+                    w - su(8, s) - lw - su(4, s),
+                    su(opts_y, s),
+                    &label,
+                    image::Rgba(TITLE_ACT),
+                    s,
+                );
+                let track_x = su(8, s);
+                let track_w = w - su(16, s);
+                Self::classic_slider(
+                    &mut img,
+                    track_x,
+                    su(CLASSIC_MIX_SLIDER_Y as u32, s),
+                    track_w,
+                    su(10, s),
+                    ctx.crossfade_ms.min(30_000) as f64 / 30_000.0,
+                    true,
+                );
+                for sec in [0u32, 5, 10, 15, 20, 25, 30] {
+                    let label = format!("{sec}s");
+                    let lw = self.caption_width(&label, s);
+                    let cx = track_x + (track_w as u64 * sec as u64 / 30) as u32;
+                    let x = cx.saturating_sub(lw / 2).clamp(track_x, track_x + track_w - lw);
+                    self.draw_caption(
                         &mut img,
-                        su(x as u32, s),
-                        su(122, s),
-                        su(32, s),
-                        su(20, s),
-                        seconds == value,
-                    );
-                    self.draw(
-                        &mut img,
-                        su(x as u32 + 6, s),
-                        su(126, s),
-                        &format!("{value}s"),
+                        x,
+                        su(CLASSIC_MIX_SLIDER_Y as u32 + 14, s),
+                        &label,
                         image::Rgba(TITLE_ACT),
                         s,
                     );
@@ -2054,8 +2069,16 @@ impl Theme for RustampClassicTheme {
                 self.draw(
                     &mut img,
                     su(8, s),
-                    su(152, s),
-                    "Fade in / out at track edges",
+                    su(CLASSIC_MIX_SLIDER_Y as u32 + 32, s),
+                    "Next track starts under the current one",
+                    image::Rgba(FACE_LT),
+                    s,
+                );
+                self.draw(
+                    &mut img,
+                    su(8, s),
+                    su(CLASSIC_MIX_SLIDER_Y as u32 + 48, s),
+                    "Drag, click or scroll - 0 = off",
                     image::Rgba(FACE_LT),
                     s,
                 );
@@ -2313,6 +2336,10 @@ impl Theme for RustampClassicTheme {
         (ratio * max_scroll as f64).round() as usize
     }
 
+    fn crossfade_ms_from_x(&self, x: i32, scale: u32) -> u32 {
+        let ratio = Self::ratio_x(x, 8, SETTINGS_W as i32 - 16, scale);
+        crate::theme::crossfade_ms_from_ratio(ratio)
+    }
     fn ui_scale_from_x(&self, x: i32, scale: u32) -> u32 {
         let ratio = Self::ratio_x(x, 8, SETTINGS_W as i32 - 16, scale);
         let raw = 50.0 + ratio * 250.0;

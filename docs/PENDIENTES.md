@@ -27,6 +27,16 @@ Entre comillas, las palabras del usuario.
 | 16 | Classic: control de Pitch e icono de Normalize como en Dark Studio | ✅ Classic tiene ahora `[-] 1.00x [+] PITCH` en la fila de herramientas (clic en el número = 1.00x); Normalize sigue como botón de texto al estilo Classic |
 | 17 | "terminar los pendientes", "documenta todo", "push y commit las veces que necesites, mejor versiones probadas" | ✅ este documento + `docs/RESUMEN-NOCHE.md` |
 
+
+## 🌅 Ronda 2026-12-11 (mañana) — pedidos del usuario
+
+| # | Pedido (palabras del usuario primero) | Estado |
+|---|--------|--------|
+| 18 | "en settings/mix el crossfade esta en casilleros independientes debería estar en una barra como el volumen, que permita regular los segundos a voluntad hasta un máximo de 30. De 0 a 30." | ✅ barra 0–30 s en pasos de 0.5 s (arrastrar, clic o rueda), 0 = apagada; la duración se recuerda aunque apagues Mix; en pistas cortas la mezcla dura como mucho un tercio de la pista |
+| 19 | "en el playlist ya funciona el analisis de las pistas, pero eso no se ve en ningun lado… si nunca ha sido analizada una pista, el hecho de reproducirla debería realizar el análisis per-se. que se analiza? todo, tempo, loudness, status, bpm, volumen, etc..." | 🔧 |
+| 20 | "aplasto el boton analyze en el reproductor… no sale nada… debería salir toda la info complementaria de la pista como todas las etiquetas id3 caratula, todo… reemplazar el nombre en ese botón por un ícono… track Analisis no se si debera ser el nombre de esa ventana... Quizás sería más información?" | ⏳ ventana "Track Info" (Info de pista) |
+| 21 | "crear un release en github y metes ahi los compilados de linux, windows y macos? es posible empacar todo en un solo archivo? porque existe rustamp-tools?… porque en linux no tiene ícono y sale una rueda dentada?… quizás hay que armar instaladores?" | ⏳ un solo ejecutable, AppImage/instalador/.dmg con icono, release v0.2.0 |
+
 ### ❓ Decisiones pendientes del usuario
 - Paneles como ventanas separadas (estilo Winamp) se mantienen; si prefieres una sola ventana, decirlo.
 

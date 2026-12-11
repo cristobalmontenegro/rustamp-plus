@@ -99,6 +99,7 @@ enum SliderDrag {
     EqBand(usize),
     EqPreamp,
     UiScale,
+    Crossfade,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -347,6 +348,8 @@ pub struct RustampApp {
     pitch_lock: bool,
     /// Mezcla (crossfade) activada.
     mix_enabled: bool,
+    /// Duración elegida del crossfade (0–30 s), se conserva con la mezcla apagada.
+    mix_ms: u32,
     /// Tooltip visible: (ventana, botón bajo el cursor).
     hover_tooltip: Option<(WinKind, SkinButton)>,
     /// Momento del último cambio de hover (para el retardo).
@@ -473,6 +476,7 @@ impl RustampApp {
             reverse_enabled: false,
             pitch_lock: false,
             mix_enabled: false,
+            mix_ms: 4000,
             hover_tooltip: None,
             hover_since: Instant::now(),
             normalize_enabled: false,
@@ -538,6 +542,10 @@ impl RustampApp {
         self.playback_rate = session.playback_rate;
         self.pitch_lock = session.pitch_lock;
         self.mix_enabled = session.mix_enabled;
+        self.mix_ms = session.crossfade_ms;
+        if self.mix_ms == 0 {
+            self.mix_enabled = false;
+        }
         self.normalize_enabled = session.normalize_enabled;
         self.normalize_target_lufs = session.normalize_target_lufs;
         self.bpm_sync_enabled = session.bpm_sync_enabled;
@@ -555,12 +563,7 @@ impl RustampApp {
         self.audio.send(PlayerCommand::SetPitchLock(self.pitch_lock));
         self.audio.send(PlayerCommand::SetPlaybackRate(self.playback_rate));
         self.audio.send(PlayerCommand::SetRepeat(session.repeat));
-        let crossfade = if self.mix_enabled {
-            let ms = self.state.config.read().crossfade_ms;
-            if ms > 0 { ms } else { 3000 }
-        } else {
-            0
-        };
+        let crossfade = if self.mix_enabled { self.mix_ms } else { 0 };
         self.audio.send(PlayerCommand::SetEqualizer(eq));
         self.audio.send(PlayerCommand::SetCrossfadeMs(crossfade));
 
@@ -639,6 +642,7 @@ impl RustampApp {
             repeat: *self.state.repeat.read(),
             time_display: *self.state.time_display.read(),
             mix_enabled: self.mix_enabled,
+            crossfade_ms: self.mix_ms,
             normalize_enabled: self.normalize_enabled,
             normalize_target_lufs: self.normalize_target_lufs,
             bpm_sync_enabled: self.bpm_sync_enabled,
@@ -1421,7 +1425,7 @@ impl RustampApp {
             current_bpm: self.current_bpm,
             current_lufs: self.current_lufs,
             analysis_running: self.analysis_running,
-            crossfade_ms: self.state.config.read().crossfade_ms,
+            crossfade_ms: if self.mix_enabled { self.mix_ms } else { 0 },
             tools_root: &self.tools_root.display().to_string(),
             tools_output: &self.tools_output,
             tools_running: self.tools_running,
@@ -2752,6 +2756,12 @@ impl RustampApp {
                 self.eq_preset = None;
                 self.dirty_eq = true;
             }
+            SliderDrag::Crossfade => {
+                let ms = self.theme.crossfade_ms_from_x(x, scale);
+                if ms != self.mix_ms || self.mix_enabled != (ms > 0) {
+                    self.set_crossfade_ms(ms);
+                }
+            }
             SliderDrag::UiScale => {
                 let new_percent =
                     AppConfig::clamp_ui_scale_percent(self.theme.ui_scale_from_x(x, scale));
@@ -3374,8 +3384,7 @@ impl RustampApp {
                 DevResponse::ok_data("normalization gain set", serde_json::json!({ "db": db }))
             }
             DevCommand::SetCrossfadeMs { ms } => {
-                self.audio.send(PlayerCommand::SetCrossfadeMs(ms));
-                self.dirty_mix = true;
+                self.set_crossfade_ms(ms);
                 DevResponse::ok_data("crossfade set", serde_json::json!({ "ms": ms }))
             }
             DevCommand::RunAnalysis => {
@@ -3892,19 +3901,10 @@ impl RustampApp {
                     "Reproducción hacia atrás desactivada".into()
                 };
             }
-            SkinButton::SetCrossfade(ms) => {
-                self.audio.send(PlayerCommand::SetCrossfadeMs(ms));
-                self.dirty_mix = true;
-                self.dirty_main = true;
-                self.dirty_settings = true;
-                // Duración 0 = mezcla desactivada.
-                self.mix_enabled = ms > 0;
-                self.status_message = if ms > 0 {
-                    format!("Crossfade: {ms} ms")
-                } else {
-                    "Mix desactivada".into()
-                };
-                self.persist_config();
+            SkinButton::SetCrossfade(ms) => self.set_crossfade_ms(ms),
+            SkinButton::CrossfadeSlider => {
+                self.slider_drag = Some(SliderDrag::Crossfade);
+                self.apply_slider_at(SliderDrag::Crossfade, x, y);
             }
 
             SkinButton::Settings => self.show_window(WinKind::Settings, event_loop),
@@ -4410,20 +4410,37 @@ impl RustampApp {
     }
 
     /// Activa/desactiva el crossfade (Mix) desde cualquier punto de entrada.
+    /// Duración del crossfade (0–30 s). 0 apaga la mezcla; cualquier otro
+    /// valor la enciende con esa duración.
+    fn set_crossfade_ms(&mut self, ms: u32) {
+        let ms = ms.min(rustamp_core::session::MAX_CROSSFADE_MS);
+        if ms > 0 {
+            self.mix_ms = ms;
+        }
+        self.mix_enabled = ms > 0;
+        self.audio.send(PlayerCommand::SetCrossfadeMs(ms));
+        self.dirty_mix = true;
+        self.dirty_main = true;
+        self.dirty_settings = true;
+        self.status_message = if ms > 0 {
+            format!("Crossfade: {}", rustamp_skin::theme::crossfade_label(ms))
+        } else {
+            "Mezcla desactivada".into()
+        };
+    }
+
     fn toggle_mix_enabled(&mut self) {
         self.mix_enabled = !self.mix_enabled;
-        let ms = if self.mix_enabled {
-            let cfg = self.state.config.read();
-            if cfg.crossfade_ms > 0 { cfg.crossfade_ms } else { 3000 }
-        } else {
-            0
-        };
+        if self.mix_enabled && self.mix_ms == 0 {
+            self.mix_ms = 4000;
+        }
+        let ms = if self.mix_enabled { self.mix_ms } else { 0 };
         self.audio.send(PlayerCommand::SetCrossfadeMs(ms));
         self.dirty_main = true;
         self.dirty_mix = true;
         self.dirty_settings = true;
         self.status_message = if self.mix_enabled {
-            format!("Mezcla activada ({ms} ms)")
+            format!("Mezcla activada ({})", rustamp_skin::theme::crossfade_label(ms))
         } else {
             "Mezcla desactivada".into()
         };
@@ -5117,6 +5134,15 @@ impl ApplicationHandler<UiAction> for RustampApp {
                             MouseScrollDelta::PixelDelta(p) => (p.y / 30.0).round() as i32,
                         };
                         self.scroll_playlist(-lines);
+                    } else if ws.kind == WinKind::Settings && self.settings_tab == 1 {
+                        // Rueda en Settings → Mix: ±0.5 s por paso.
+                        let steps = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => y.signum() as i32,
+                            MouseScrollDelta::PixelDelta(p) => p.y.signum() as i32,
+                        };
+                        let current = if self.mix_enabled { self.mix_ms as i32 } else { 0 };
+                        let ms = (current + steps * 500).clamp(0, 30_000) as u32;
+                        self.set_crossfade_ms(ms);
                     }
                 }
             }

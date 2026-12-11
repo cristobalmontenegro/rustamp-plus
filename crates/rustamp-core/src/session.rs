@@ -52,6 +52,9 @@ pub struct WindowState {
     pub height: Option<u32>,
 }
 
+/// Crossfade máximo (30 s).
+pub const MAX_CROSSFADE_MS: u32 = 30_000;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SessionState {
@@ -60,6 +63,8 @@ pub struct SessionState {
     pub repeat: RepeatMode,
     pub time_display: TimeDisplayMode,
     pub mix_enabled: bool,
+    /// Duración elegida del crossfade (0–30 s), aunque la mezcla esté apagada.
+    pub crossfade_ms: u32,
     pub normalize_enabled: bool,
     pub normalize_target_lufs: f64,
     pub bpm_sync_enabled: bool,
@@ -84,6 +89,7 @@ impl Default for SessionState {
             repeat: RepeatMode::Off,
             time_display: TimeDisplayMode::Elapsed,
             mix_enabled: false,
+            crossfade_ms: 4000,
             normalize_enabled: false,
             normalize_target_lufs: -14.0,
             bpm_sync_enabled: false,
@@ -145,6 +151,7 @@ impl SessionState {
         if !self.bpm_sync_target_bpm.is_finite() || self.bpm_sync_target_bpm <= 0.0 {
             self.bpm_sync_target_bpm = 120.0;
         }
+        self.crossfade_ms = self.crossfade_ms.min(MAX_CROSSFADE_MS);
         let eq = &mut self.equalizer;
         eq.preamp_db = if eq.preamp_db.is_finite() { eq.preamp_db.clamp(-12.0, 12.0) } else { 0.0 };
         for b in eq.bands_db.iter_mut() {

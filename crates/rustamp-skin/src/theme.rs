@@ -236,6 +236,25 @@ pub trait Theme: Send {
         surface_h: u32,
     ) -> usize;
     fn ui_scale_from_x(&self, x: i32, scale: u32) -> u32;
+    /// Settings → Mix: x en la barra de crossfade → ms (0–30 000, pasos de 0.5 s).
+    fn crossfade_ms_from_x(&self, x: i32, scale: u32) -> u32;
+}
+
+/// Ratio 0..1 de la barra de crossfade → ms en pasos de 500 (0–30 s).
+pub fn crossfade_ms_from_ratio(ratio: f64) -> u32 {
+    let ms = ratio.clamp(0.0, 1.0) * 30_000.0;
+    (((ms / 500.0).round() as u32) * 500).min(30_000)
+}
+
+/// Texto de la duración del crossfade: "Off", "4 s", "4.5 s".
+pub fn crossfade_label(ms: u32) -> String {
+    if ms == 0 {
+        "Off".into()
+    } else if ms % 1000 == 0 {
+        format!("{} s", ms / 1000)
+    } else {
+        format!("{:.1} s", ms as f64 / 1000.0)
+    }
 }
 
 pub fn create_theme(id: ThemeId) -> Box<dyn Theme> {

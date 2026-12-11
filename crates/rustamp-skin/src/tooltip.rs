@@ -53,6 +53,7 @@ pub fn tooltip_for(button: SkinButton) -> &'static str {
         SkinButton::BpmSyncToggle => "BPM sync on / off",
         SkinButton::ReverseToggle => "Reverse playback on / off",
         SkinButton::SetCrossfade(_) => "Crossfade duration",
+        SkinButton::CrossfadeSlider => "Crossfade: 0-30 s (0 = off)",
         SkinButton::LibraryAction(_) => "Library action",
         SkinButton::ChooseLibraryFolder => "Choose library folder",
         SkinButton::LibraryRescan => "Rescan library (add new / remove missing)",
