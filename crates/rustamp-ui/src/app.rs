@@ -2582,8 +2582,53 @@ impl RustampApp {
         }
     }
 
+    /// Columna acoplada bajo la principal: ventanas cuyo borde superior toca
+    /// el inferior de la anterior (con tolerancia) y que se solapan en X.
+    /// Se calcula con las posiciones y tamaños actuales (antes de redimensionar).
+    fn docked_column(&self) -> Vec<WinKind> {
+        let tol = self.dock_threshold();
+        let Some(mut prev) = self.window_rect(WinKind::Main) else {
+            return Vec::new();
+        };
+        let mut column = vec![WinKind::Main];
+        loop {
+            let next = self
+                .windows
+                .iter()
+                .filter(|(_, ws)| ws.visible && !column.contains(&ws.kind))
+                .filter_map(|(_, ws)| self.window_rect(ws.kind).map(|r| (ws.kind, r)))
+                .filter(|(_, r)| {
+                    // Pegada al borde inferior, o montada encima (p. ej. tras
+                    // un cambio de altura de la principal).
+                    let bottom = prev.y + prev.h as i32;
+                    r.y > prev.y + tol && r.y <= bottom + tol
+                        && r.x < prev.x + prev.w as i32
+                        && prev.x < r.x + r.w as i32
+                })
+                .min_by_key(|(_, r)| (r.y, (r.x - prev.x).abs()));
+            match next {
+                Some((kind, rect)) => {
+                    column.push(kind);
+                    prev = rect;
+                }
+                None => break,
+            }
+        }
+        column
+    }
+
     fn resize_all_windows(&self) {
+        // Al cambiar de tema o de escala cambian las alturas: las ventanas
+        // acopladas en columna se vuelven a apilar sin huecos ni solapes y
+        // alineadas a la izquierda con la principal.
+        let column = self.docked_column();
+        let main_pos = self
+            .windows
+            .iter()
+            .find(|(_, ws)| ws.kind == WinKind::Main)
+            .and_then(|(w, _)| w.outer_position().ok());
         let scale = self.scale().max(1);
+        let mut heights: HashMap<WinKind, u32> = HashMap::new();
         for (window, ws) in &self.windows {
             let size = self.window_size(ws.kind);
             if ws.kind == WinKind::Playlist {
@@ -2599,6 +2644,16 @@ impl RustampApp {
                 (size.width, size.height)
             };
             let _ = window.request_inner_size(LogicalSize::new(w, h));
+            heights.insert(ws.kind, h);
+        }
+        if let (Some(origin), true) = (main_pos, column.len() > 1) {
+            let mut y = origin.y + heights.get(&WinKind::Main).copied().unwrap_or(0) as i32;
+            for kind in column.iter().skip(1) {
+                if let Some((window, _)) = self.windows.iter().find(|(_, ws)| ws.kind == *kind) {
+                    window.set_outer_position(PhysicalPosition::new(origin.x, y));
+                    y += heights.get(kind).copied().unwrap_or(0) as i32;
+                }
+            }
         }
     }
 
@@ -4355,6 +4410,9 @@ impl ApplicationHandler<UiAction> for RustampApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         tracing::debug!(target: "rustamp_ui", "ApplicationHandler::resumed");
         self.create_windows(event_loop);
+        // Reapila la columna acoplada con las alturas del tema actual (las
+        // posiciones guardadas pueden venir de otro tamaño de ventana).
+        self.resize_all_windows();
         for (window, ws) in &self.windows {
             if ws.visible {
                 window.request_redraw();

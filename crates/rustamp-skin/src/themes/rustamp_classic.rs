@@ -26,11 +26,11 @@ const INK: [u8; 3] = [220, 226, 234];
 const INK_ON: [u8; 3] = [40, 220, 120];
 
 pub const MAIN_W: u32 = 275;
-pub const MAIN_H: u32 = 134;
+pub const MAIN_H: u32 = 118;
 pub const PL_W: u32 = MAIN_W;
 pub const PL_H: u32 = 268;
 pub const EQ_W: u32 = 275;
-pub const EQ_H: u32 = 116;
+pub const EQ_H: u32 = 102;
 pub const SETTINGS_W: u32 = 300;
 pub const SETTINGS_H: u32 = 252;
 pub const TOOLS_W: u32 = 420;
@@ -101,52 +101,52 @@ fn su(v: u32, scale_x100: u32) -> u32 {
 
 mod layout {
     pub const TITLE_H: i32 = 14;
-    pub const SPEC_X: i32 = 24;
-    pub const SPEC_Y: i32 = 43;
-    pub const SPEC_W: i32 = 76;
+    pub const SPEC_X: i32 = 8;
+    pub const SPEC_Y: i32 = 38;
+    pub const SPEC_W: i32 = 70;
     pub const SPEC_H: i32 = 16;
-    pub const TITLE_X: i32 = 111;
-    pub const TITLE_Y: i32 = 27;
-    pub const TITLE_W: i32 = 154;
-    pub const TIME_X: i32 = 36;
-    pub const TIME_Y: i32 = 26;
-    pub const VOL_X: i32 = 107;
-    pub const VOL_Y: i32 = 57;
-    pub const VOL_W: i32 = 68;
+    pub const TITLE_X: i32 = 84;
+    pub const TITLE_Y: i32 = 20;
+    pub const TITLE_W: i32 = 183;
+    pub const TIME_X: i32 = 8;
+    pub const TIME_Y: i32 = 20;
+    pub const VOL_X: i32 = 84;
+    pub const VOL_Y: i32 = 40;
+    pub const VOL_W: i32 = 80;
     pub const VOL_H: i32 = 13;
-    pub const BAL_X: i32 = 177;
-    pub const BAL_Y: i32 = 57;
-    pub const BAL_W: i32 = 38;
+    pub const BAL_X: i32 = 170;
+    pub const BAL_Y: i32 = 40;
+    pub const BAL_W: i32 = 40;
     pub const BAL_H: i32 = 13;
-    pub const SEEK_X: i32 = 16;
-    pub const SEEK_Y: i32 = 72;
-    pub const SEEK_W: i32 = 248;
+    pub const SEEK_X: i32 = 8;
+    pub const SEEK_Y: i32 = 58;
+    pub const SEEK_W: i32 = 259;
     pub const SEEK_H: i32 = 10;
-    pub const TRANSPORT_Y: i32 = 88;
+    pub const TRANSPORT_Y: i32 = 72;
     pub const TRANSPORT_H: i32 = 18;
     pub const TRANSPORT_W: i32 = 23;
-    pub const TRANSPORT_X: [i32; 5] = [16, 39, 62, 85, 108];
+    pub const TRANSPORT_X: [i32; 5] = [8, 31, 54, 77, 100];
     /// Fila de herramientas clásicas: Analysis / Normalize.
-    pub const TOOL_ROW_Y: i32 = 112;
+    pub const TOOL_ROW_Y: i32 = 96;
     pub const TOOL_ROW_H: u32 = 16;
     pub const TOOL_BTN_W: u32 = 72;
     pub const TOOL_GAP: u32 = 8;
-    pub const TOOL_X0: u32 = 16;
+    pub const TOOL_X0: u32 = 8;
     /// Botón de reversa junto al transporte.
-    pub const REVERSE_X: i32 = 133;
+    pub const REVERSE_X: i32 = 125;
     pub const REVERSE_W: i32 = 20;
-    pub const SHUF_X: i32 = 164;
-    pub const REP_X: i32 = 210;
-    pub const TOGGLE_Y: i32 = 88;
+    pub const SHUF_X: i32 = 168;
+    pub const REP_X: i32 = 203;
+    pub const TOGGLE_Y: i32 = 72;
     pub const TOGGLE_W: i32 = 28;
     pub const TOGGLE_H: i32 = 18;
-    pub const MIX_BTN_X: i32 = 242;
-    pub const TOOLS_BTN_X: i32 = 194;
-    pub const EQ_BTN_X: i32 = 219;
-    pub const PL_BTN_X: i32 = 244;
-    pub const SIDE_BTN_Y: i32 = 58;
-    pub const SIDE_BTN_W: i32 = 23;
-    pub const SIDE_BTN_H: i32 = 12;
+    pub const MIX_BTN_X: i32 = 238;
+    pub const TOOLS_BTN_X: i32 = 214;
+    pub const EQ_BTN_X: i32 = 232;
+    pub const PL_BTN_X: i32 = 250;
+    pub const SIDE_BTN_Y: i32 = 40;
+    pub const SIDE_BTN_W: i32 = 17;
+    pub const SIDE_BTN_H: i32 = 13;
     /// Left of close box — must not overlap the red X.
     pub const GEAR_X: i32 = 236;
     pub const GEAR_Y: i32 = 2;
@@ -163,12 +163,12 @@ mod layout {
     pub const PL_PAD: i32 = 6;
     pub const PL_RESIZE: i32 = 14;
 
-    pub const EQ_GRAPH_TOP: i32 = 38;
-    pub const EQ_GRAPH_BOTTOM: i32 = 86;
-    pub const EQ_BAND0_X: i32 = 45;
-    pub const EQ_BAND_SPACING: i32 = 18;
+    pub const EQ_GRAPH_TOP: i32 = 36;
+    pub const EQ_GRAPH_BOTTOM: i32 = 84;
+    pub const EQ_BAND0_X: i32 = 62;
+    pub const EQ_BAND_SPACING: i32 = 20;
     pub const EQ_BAND_W: i32 = 10;
-    pub const PREAMP_X: i32 = 21;
+    pub const PREAMP_X: i32 = 34;
     pub const PREAMP_W: i32 = 12;
 
     pub const SET_TAB_Y: i32 = 30;
@@ -196,6 +196,25 @@ impl RustampClassicTheme {
 
     fn typeface(&self) -> UiTypeface {
         UiTypeface::Pixel
+    }
+
+    fn caption_width(&self, label: &str, s: u32) -> u32 {
+        let px = ui_font::ui_px_sized(self.typeface(), ts(s), ui_font::TextSize::Caption);
+        ui_font::measure_text(self.typeface(), label, px).ceil() as u32
+    }
+
+    /// X para centrar `label` (tamaño caption) en el tramo `x .. x + w`.
+    /// Puede sobresalir por los lados si la etiqueta es más ancha que el tramo.
+    fn centered_caption_x(&self, x: u32, w: u32, label: &str, s: u32) -> u32 {
+        let tw = self.caption_width(label, s);
+        (x + w / 2).saturating_sub(tw / 2)
+    }
+
+    /// X para centrar una etiqueta corta (EQ / PL / TL) en su botón lateral.
+    fn side_caption_x(&self, btn_x: i32, label: &str, s: u32) -> u32 {
+        let px = ui_font::ui_px_sized(self.typeface(), ts(s), ui_font::TextSize::Caption);
+        let tw = ui_font::measure_text(self.typeface(), label, px).ceil() as u32;
+        su(btn_x as u32, s) + su(layout::SIDE_BTN_W as u32, s).saturating_sub(tw) / 2
     }
 
     fn draw(
@@ -710,7 +729,7 @@ impl RustampClassicTheme {
                 button: SkinButton::Close,
             },
             HitRegion {
-                x: sx(14, s),
+                x: sx(layout::PREAMP_X, s),
                 y: sx(18, s),
                 w: sx(26, s),
                 h: sx(12, s),
@@ -1020,8 +1039,6 @@ impl Theme for RustampClassicTheme {
             INK,
         );
 
-        // Clutterbar stub (left)
-        Self::bevel_down(&mut img, su(6, s), su(22, s), su(10, s), su(43, s), FACE_DK);
 
         // Spectrum LCD
         let sx0 = su(layout::SPEC_X as u32, s);
@@ -1029,6 +1046,21 @@ impl Theme for RustampClassicTheme {
         let sw = su(layout::SPEC_W as u32, s);
         let sh = su(layout::SPEC_H as u32, s);
         Self::bevel_down(&mut img, sx0, sy0, sw, sh, LCD_BG);
+        // Reposo: línea de barras apagadas (el recuadro no queda negro vacío).
+        {
+            let bars = 19u32;
+            let bw = (sw.saturating_sub(2) / bars).max(1);
+            for i in 0..bars {
+                Self::fill(
+                    &mut img,
+                    sx0 + 1 + i * bw,
+                    sy0 + sh.saturating_sub(2 + su(1, s)),
+                    bw.saturating_sub(1).max(1),
+                    su(1, s).max(1),
+                    LCD_DIM,
+                );
+            }
+        }
         if !ctx.spectrum.is_empty() {
             let bars = ctx.spectrum.len().min(19);
             let bw = (sw.saturating_sub(2) / bars as u32).max(1);
@@ -1059,7 +1091,7 @@ impl Theme for RustampClassicTheme {
             su(layout::TIME_X as u32, s),
             su(layout::TIME_Y as u32, s),
             su(70, s),
-            su(13, s),
+            su(14, s),
             LCD_BG,
         );
         self.draw(
@@ -1132,8 +1164,8 @@ impl Theme for RustampClassicTheme {
         );
         self.draw_caption(
             &mut img,
-            su(layout::EQ_BTN_X as u32 + 5, s),
-            su(layout::SIDE_BTN_Y as u32 + 2, s),
+            self.side_caption_x(layout::EQ_BTN_X, "EQ", s),
+            su(layout::SIDE_BTN_Y as u32 + 3, s),
             "EQ",
             image::Rgba(if ctx.eq_open { BTN_ON } else { TITLE_ACT }),
             s,
@@ -1148,8 +1180,8 @@ impl Theme for RustampClassicTheme {
         );
         self.draw_caption(
             &mut img,
-            su(layout::PL_BTN_X as u32 + 6, s),
-            su(layout::SIDE_BTN_Y as u32 + 2, s),
+            self.side_caption_x(layout::PL_BTN_X, "PL", s),
+            su(layout::SIDE_BTN_Y as u32 + 3, s),
             "PL",
             image::Rgba(if ctx.playlist_open { BTN_ON } else { TITLE_ACT }),
             s,
@@ -1164,8 +1196,8 @@ impl Theme for RustampClassicTheme {
         );
         self.draw_caption(
             &mut img,
-            su(layout::TOOLS_BTN_X as u32 + 6, s),
-            su(layout::SIDE_BTN_Y as u32 + 2, s),
+            self.side_caption_x(layout::TOOLS_BTN_X, "TL", s),
+            su(layout::SIDE_BTN_Y as u32 + 3, s),
             "TL",
             image::Rgba(if ctx.tools_open { BTN_ON } else { TITLE_ACT }),
             s,
@@ -1521,7 +1553,7 @@ impl Theme for RustampClassicTheme {
         let eq = ctx.equalizer;
         Self::button(
             &mut img,
-            su(14, s),
+            su(layout::PREAMP_X as u32, s),
             su(18, s),
             su(26, s),
             su(12, s),
@@ -1529,8 +1561,8 @@ impl Theme for RustampClassicTheme {
         );
         self.draw_caption(
             &mut img,
-            su(18, s),
-            su(20, s),
+            self.centered_caption_x(su(layout::PREAMP_X as u32, s), su(26, s), "ON", s),
+            su(21, s),
             "ON",
             image::Rgba(if eq.enabled { BTN_ON } else { TITLE_ACT }),
             s,
@@ -1539,31 +1571,33 @@ impl Theme for RustampClassicTheme {
         let top = su(layout::EQ_GRAPH_TOP as u32, s);
         let bottom = su(layout::EQ_GRAPH_BOTTOM as u32, s);
         let graph_h = bottom.saturating_sub(top).max(1);
+        let box_x = su(layout::PREAMP_X as u32 - 4, s);
         Self::bevel_down(
             &mut img,
-            su(14, s),
+            box_x,
             top.saturating_sub(su(2, s)),
-            w.saturating_sub(su(28, s)),
+            w.saturating_sub(box_x + su(8, s)),
             graph_h + su(4, s),
             LCD_BG,
         );
-        self.draw_caption(&mut img, su(3, s), top, "+12", image::Rgba(LCD_DIM), s);
-        self.draw_caption(
-            &mut img,
-            su(6, s),
-            top + graph_h / 2 - su(3, s),
-            "0",
-            image::Rgba(LCD_DIM),
-            s,
-        );
-        self.draw_caption(
-            &mut img,
-            su(3, s),
-            bottom - su(8, s),
-            "-12",
-            image::Rgba(LCD_DIM),
-            s,
-        );
+        // Escala en su columna (fuera del recuadro negro), en gris claro.
+        let cap_px = ui_font::ui_px_sized(self.typeface(), ts(s), ui_font::TextSize::Caption) as u32;
+        for (label, y) in [
+            ("+12", top),
+            ("0", top + graph_h / 2),
+            ("-12", bottom),
+        ] {
+            let tw = self.caption_width(label, s);
+            let right = box_x.saturating_sub(su(3, s));
+            self.draw_caption(
+                &mut img,
+                right.saturating_sub(tw),
+                y.saturating_sub(cap_px / 2),
+                label,
+                image::Rgba(TITLE_DIM),
+                s,
+            );
+        }
 
         let draw_band = |img: &mut RgbaImage, x: u32, db: f32, hot: [u8; 4]| {
             let track_w = su(4, s);
@@ -1589,10 +1623,12 @@ impl Theme for RustampClassicTheme {
             eq.preamp_db,
             PRE_ORG,
         );
+        let band_w = su(10, s);
+        let label_y = bottom + su(5, s);
         self.draw_caption(
             &mut img,
-            su(layout::PREAMP_X as u32, s),
-            bottom + su(2, s),
+            self.centered_caption_x(su(layout::PREAMP_X as u32, s), band_w, "PRE", s),
+            label_y,
             "PRE",
             image::Rgba(PRE_ORG),
             s,
@@ -1612,12 +1648,13 @@ impl Theme for RustampClassicTheme {
                 255,
             ];
             draw_band(&mut img, x, gain, hot);
+            // Centrada bajo su banda, fuera del recuadro y en gris claro.
             self.draw_caption(
                 &mut img,
-                x,
-                bottom + su(2, s),
+                self.centered_caption_x(x, band_w, LABELS[i], s),
+                label_y,
                 LABELS[i],
-                image::Rgba(LCD_DIM),
+                image::Rgba(TITLE_DIM),
                 s,
             );
         }

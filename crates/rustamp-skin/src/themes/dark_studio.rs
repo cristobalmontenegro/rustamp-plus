@@ -11,12 +11,14 @@ use crate::ui_font::{self, UiTypeface};
 
 // Logical sizes at 1× (then multiplied by ui_scale). ~15% smaller than prior.
 pub const MAIN_W: u32 = 300;
-/// Hasta el final de la fila inferior (DOCK_Y + DOCK_H = 192) + margen;
-/// antes sobraban ~30 unidades vacías bajo la fila EQ / Playlist / Tools.
-pub const MAIN_H: u32 = 198;
+/// Hasta el final de la fila inferior (DOCK_Y + DOCK_H = 168) + margen.
+/// Analysis va en esa misma fila (antes ocupaba una fila entera sola y
+/// sobraba espacio vacío debajo).
+pub const MAIN_H: u32 = 174;
 pub const PL_W: u32 = MAIN_W;
 pub const PL_H: u32 = 268;
-pub const EQ_W: u32 = 280;
+/// Mismo ancho que la principal y la playlist: se acoplan en columna.
+pub const EQ_W: u32 = MAIN_W;
 pub const EQ_H: u32 = 141;
 pub const SETTINGS_W: u32 = 300;
 pub const SETTINGS_H: u32 = 252;
@@ -119,7 +121,9 @@ mod layout {
     /// Fila de velocidad (y / +) y pitch.
     pub const SPEED_ROW_Y: i32 = 118;
     /// Fila de herramientas.
-    pub const TOOLS_ROW_Y: i32 = 148;
+    /// Analysis comparte la fila inferior, a la derecha de Tools.
+    pub const TOOLS_ROW_Y: i32 = DOCK_Y;
+    pub const TOOLS_ROW_X: i32 = PAD + DOCK_BTN_W + 6 + DOCK_BTN_W + 16 + 6 + TOOLS_BTN_W + 6;
     /// Botón de reproducción hacia atrás (junto al Play).
     pub const REVERSE_BTN: i32 = 22;
     /// Botones +/− de velocidad.
@@ -128,9 +132,9 @@ mod layout {
     pub const SPEED_LABEL_X: i32 = 118;
     /// Tool row (analysis).
     pub const TOOL_ROW_H: i32 = 18;
-    pub const TOOL_BTN_W: i32 = 58;
+    pub const TOOL_BTN_W: i32 = 64;
     /// Bottom dock strip for EQ / Playlist / Settings / Tools.
-    pub const DOCK_Y: i32 = 172;
+    pub const DOCK_Y: i32 = 148;
     pub const DOCK_H: i32 = 20;
     pub const DOCK_BTN_W: i32 = 56;
     pub const TOOLS_BTN_W: i32 = 44;
@@ -150,12 +154,12 @@ mod layout {
     /// Debajo del botón EQ ON (y 26..40) con margen para el pulgar.
     pub const EQ_GRAPH_TOP: i32 = 47;
     pub const EQ_GRAPH_BOTTOM: i32 = 114;
-    pub const EQ_BAND0_X: i32 = 52;
-    pub const EQ_BAND_SPACING: i32 = 22;
+    pub const EQ_BAND0_X: i32 = 56;
+    pub const EQ_BAND_SPACING: i32 = 24;
     pub const EQ_BAND_W: i32 = 9;
     /// Columna de etiquetas +12/0/-12 en x 2..PREAMP_X-3.
-    pub const PREAMP_X: i32 = 26;
-    pub const EQ_ON_X: i32 = 214;
+    pub const PREAMP_X: i32 = 30;
+    pub const EQ_ON_X: i32 = 234;
     pub const EQ_ON_Y: i32 = 25;
     pub const EQ_ON_W: i32 = 56;
     pub const EQ_ON_H: i32 = 15;
@@ -612,9 +616,9 @@ impl DarkStudioTheme {
         });
         // Tool row: Analysis
         let tool_y = sx(layout::TOOLS_ROW_Y, s);
-        let tool_h = sx(layout::TOOL_ROW_H, s);
+        let tool_h = sx(layout::DOCK_H, s);
         let tool_w = sx(layout::TOOL_BTN_W, s);
-        let tool_x0 = sx(layout::PAD, s);
+        let tool_x0 = sx(layout::TOOLS_ROW_X, s);
         let tool_buttons = [
             SkinButton::ToggleAnalysis,
         ];
@@ -1445,10 +1449,10 @@ impl Theme for DarkStudioTheme {
         );
         // Tool row — Analysis
         let tool_y = su(layout::TOOLS_ROW_Y as u32, s);
-        let tool_h = su(layout::TOOL_ROW_H as u32, s);
+        let tool_h = su(layout::DOCK_H as u32, s);
         let tool_w = su(layout::TOOL_BTN_W as u32, s);
         let tool_gap = su(4, s);
-        let tool_x0 = su(layout::PAD as u32, s);
+        let tool_x0 = su(layout::TOOLS_ROW_X as u32, s);
         let tool_labels = ["Analysis"];
         let tool_open = [
             ctx.analysis_open,
@@ -1459,27 +1463,18 @@ impl Theme for DarkStudioTheme {
             // Activo = fondo acentuado + texto oscuro; inactivo = panel plano.
             let bg = if tool_open[i] { ACCENT } else { PANEL2 };
             Self::rounded_fill(&mut img, x, tool_y, tool_w, tool_h, su(4, s), bg);
-            // Punto indicador del estado (activo).
-            if tool_open[i] {
-                Self::rounded_fill(
-                    &mut img,
-                    x + su(4, s),
-                    tool_y + su(3, s),
-                    su(5, s),
-                    su(5, s),
-                    su(2, s),
-                    [18, 20, 26, 255],
-                );
-            }
+            // Mismo estilo que EQ / Playlist / Tools; caption para que quepa
+            // también con la fuente Pixel (más ancha).
+            let cap_px = ui_font::ui_px_sized(self.typeface(), s, ui_font::TextSize::Caption) as u32;
             self.draw_centered(
                 &mut img,
-                x + su(10, s),
-                tool_y + su(2, s),
-                tool_w.saturating_sub(su(10, s)),
+                x,
+                tool_y + tool_h.saturating_sub(cap_px) / 2,
+                tool_w,
                 label,
                 image::Rgba(if tool_open[i] { on_fg } else { TEXT }),
                 s,
-                ui_font::TextSize::Body,
+                ui_font::TextSize::Caption,
             );
         }
 
@@ -1862,22 +1857,40 @@ impl Theme for DarkStudioTheme {
             eq.preamp_db,
             [255, 180, 100, 255],
         );
-        self.draw(
-            &mut img,
-            su(layout::PREAMP_X as u32, s),
-            bottom + su(3, s),
-            "PRE",
-            image::Rgba([255, 180, 100, 255]),
-            s,
-        );
+        {
+            let tw = self.measure("PRE", s, ui_font::TextSize::Caption);
+            let cx = (su(layout::PREAMP_X as u32, s) + su(5, s)).saturating_sub(tw / 2);
+            ui_font::draw_text_sized(
+                self.typeface(),
+                &mut img,
+                cx,
+                bottom + su(4, s),
+                "PRE",
+                image::Rgba([255, 180, 100, 255]),
+                s,
+                ui_font::TextSize::Caption,
+            );
+        }
 
         const LABELS: [&str; 10] = [
-            "70", "180", "320", "600", "1k", "3k", "6k", "12k", "14k", "16k",
+            "70", "180", "320", "600", "1K", "3K", "6K", "12K", "14K", "16K",
         ];
         for (i, &gain) in eq.bands_db.iter().enumerate() {
             let x = su((layout::EQ_BAND0_X + i as i32 * layout::EQ_BAND_SPACING) as u32, s);
             draw_vslider(&mut img, x, gain, ACCENT);
-            self.draw(&mut img, x, bottom + su(3, s), LABELS[i], image::Rgba(MUTED), s);
+            // Centrada bajo el deslizador (10 unidades de ancho), tamaño caption.
+            let tw = self.measure(LABELS[i], s, ui_font::TextSize::Caption);
+            let cx = (x + su(5, s)).saturating_sub(tw / 2);
+            ui_font::draw_text_sized(
+                self.typeface(),
+                &mut img,
+                cx,
+                bottom + su(4, s),
+                LABELS[i],
+                image::Rgba(MUTED),
+                s,
+                ui_font::TextSize::Caption,
+            );
         }
 
         img
