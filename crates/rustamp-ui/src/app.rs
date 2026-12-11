@@ -647,6 +647,27 @@ impl RustampApp {
         }
     }
 
+    /// Atributos para que una ventana secundaria no tenga entrada propia en la
+    /// barra de tareas. En X11 se marca como ventana de utilidad
+    /// (`_NET_WM_WINDOW_TYPE_UTILITY`): GNOME/KDE no la listan en el dock ni en
+    /// Alt+Tab. En Windows, `WS_EX_TOOLWINDOW` vía `with_skip_taskbar`. En
+    /// macOS el Dock ya muestra un solo icono por aplicación.
+    fn secondary_window_attrs(
+        attrs: winit::window::WindowAttributes,
+    ) -> winit::window::WindowAttributes {
+        #[cfg(target_os = "linux")]
+        let attrs = {
+            use winit::platform::x11::WindowType;
+            attrs.with_x11_window_type(vec![WindowType::Utility])
+        };
+        #[cfg(target_os = "windows")]
+        let attrs = {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attrs.with_skip_taskbar(true)
+        };
+        attrs
+    }
+
     fn create_window(&mut self, kind: WinKind, event_loop: &ActiveEventLoop) {
         if self.windows.iter().any(|(_, ws)| ws.kind == kind) {
             return;
@@ -667,6 +688,11 @@ impl RustampApp {
         #[cfg(target_os = "linux")]
         {
             attrs = attrs.with_name("rustamp", "RustAMP");
+        }
+        // Como en Winamp: solo la ventana principal aparece en la barra de
+        // tareas / Alt+Tab; los paneles (EQ, playlist, ajustes…) no.
+        if kind != WinKind::Main {
+            attrs = Self::secondary_window_attrs(attrs);
         }
         if kind == WinKind::Playlist {
             attrs = attrs.with_min_inner_size(LogicalSize::new(
