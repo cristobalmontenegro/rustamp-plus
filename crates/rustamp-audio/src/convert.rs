@@ -258,6 +258,16 @@ impl Varispeed {
 
     fn process(&mut self, src: &[f32], out: &mut Vec<f32>) {
         let ch = self.channels;
+        // A 1.0× exacto (y alineado a frame) es una copia: sin latencia de
+        // interpolación, la salida es idéntica a la entrada.
+        if self.step == 1.0 && self.target == 1.0 && self.pos == 0.0 {
+            if !self.buf.is_empty() {
+                out.extend_from_slice(&self.buf);
+                self.buf.clear();
+            }
+            out.extend_from_slice(src);
+            return;
+        }
         self.buf.extend_from_slice(src);
         let frames = self.buf.len() / ch;
         while self.pos + 1.0 < frames as f64 {
