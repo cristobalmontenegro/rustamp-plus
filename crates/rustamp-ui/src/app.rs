@@ -145,6 +145,10 @@ pub enum UiAction {
     HotkeyPlay,
     HotkeyPause,
     HotkeyStop,
+    /// Tecla multimedia Play/Pausa.
+    HotkeyPlayPause,
+    HotkeyNext,
+    HotkeyPrevious,
 }
 
 enum PendingDevWork {
@@ -807,6 +811,15 @@ impl RustampApp {
             UiAction::HotkeyPlay => self.audio.send(PlayerCommand::Play),
             UiAction::HotkeyPause => self.audio.send(PlayerCommand::Pause),
             UiAction::HotkeyStop => self.audio.send(PlayerCommand::Stop),
+            UiAction::HotkeyPlayPause => {
+                if self.playback_state == PlaybackState::Playing {
+                    self.audio.send(PlayerCommand::Pause);
+                } else {
+                    self.audio.send(PlayerCommand::Play);
+                }
+            }
+            UiAction::HotkeyNext => self.audio.send(PlayerCommand::Next),
+            UiAction::HotkeyPrevious => self.audio.send(PlayerCommand::Previous),
         }
     }
 

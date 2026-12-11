@@ -38,6 +38,80 @@ const MENU_QUIT: &str = "rustamp_quit";
 struct ExternalControls {
     _tray: Option<TrayIcon>,
     _hotkeys: Option<GlobalHotKeyManager>,
+    #[cfg(target_os = "macos")]
+    _media: Option<souvlaki::MediaControls>,
+}
+
+/// Teclas multimedia del sistema (Play/Pausa, Siguiente, Anterior, Stop).
+/// Linux: MPRIS por D-Bus (GNOME/KDE envían ahí las teclas y muestran el
+/// reproductor en sus controles). El objeto vive en un hilo propio que
+/// además publica título y estado cada medio segundo.
+#[cfg(target_os = "linux")]
+fn spawn_mpris(proxy: EventLoopProxy<UiAction>, state: Arc<PlayerStateMachine>) {
+    use rustamp_core::events::PlaybackState;
+    use souvlaki::{MediaControls, MediaMetadata, MediaPlayback, PlatformConfig};
+    let spawned = std::thread::Builder::new().name("mpris".into()).spawn(move || {
+        let config = PlatformConfig {
+            dbus_name: "rustamp",
+            display_name: "RustAMP",
+            hwnd: None,
+        };
+        let mut controls = match MediaControls::new(config) {
+            Ok(c) => c,
+            Err(err) => {
+                tracing::warn!(target: "rustamp_app", ?err, "MPRIS no disponible");
+                return;
+            }
+        };
+        if let Err(err) = controls.attach(move |event| {
+            if let Some(action) = media_event_action(event) {
+                let _ = proxy.send_event(action);
+            }
+        }) {
+            tracing::warn!(target: "rustamp_app", ?err, "MPRIS: no se pudo registrar");
+            return;
+        }
+        let mut last: Option<(PlaybackState, String)> = None;
+        loop {
+            let playback = *state.playback_state.read();
+            let title = state
+                .current_location
+                .read()
+                .as_ref()
+                .and_then(|loc| loc.as_path().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()))
+                .unwrap_or_default();
+            if last.as_ref() != Some(&(playback, title.clone())) {
+                let _ = controls.set_metadata(MediaMetadata {
+                    title: (!title.is_empty()).then_some(title.as_str()),
+                    ..Default::default()
+                });
+                let _ = controls.set_playback(match playback {
+                    PlaybackState::Playing => MediaPlayback::Playing { progress: None },
+                    PlaybackState::Paused => MediaPlayback::Paused { progress: None },
+                    PlaybackState::Stopped => MediaPlayback::Stopped,
+                });
+                last = Some((playback, title));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    });
+    if let Err(err) = spawned {
+        tracing::warn!(target: "rustamp_app", %err, "MPRIS: no se pudo crear el hilo");
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn media_event_action(event: souvlaki::MediaControlEvent) -> Option<UiAction> {
+    use souvlaki::MediaControlEvent as E;
+    match event {
+        E::Play => Some(UiAction::HotkeyPlay),
+        E::Pause => Some(UiAction::HotkeyPause),
+        E::Toggle => Some(UiAction::HotkeyPlayPause),
+        E::Next => Some(UiAction::HotkeyNext),
+        E::Previous => Some(UiAction::HotkeyPrevious),
+        E::Stop => Some(UiAction::HotkeyStop),
+        _ => None,
+    }
 }
 
 fn load_plugins(host: &mut PluginHost) {
@@ -92,6 +166,25 @@ fn setup_tray() -> anyhow::Result<TrayIcon> {
     Ok(tray)
 }
 
+/// Teclas multimedia en Windows (RegisterHotKey acepta VK_MEDIA_*). En
+/// Linux/macOS las gestiona el sistema (MPRIS / Now Playing).
+#[cfg(target_os = "windows")]
+fn register_media_keys(manager: &GlobalHotKeyManager) -> Vec<(u32, UiAction)> {
+    let mut ids = Vec::new();
+    for (code, action) in [
+        (Code::MediaPlayPause, UiAction::HotkeyPlayPause),
+        (Code::MediaStop, UiAction::HotkeyStop),
+        (Code::MediaTrackNext, UiAction::HotkeyNext),
+        (Code::MediaTrackPrevious, UiAction::HotkeyPrevious),
+    ] {
+        let key = HotKey::new(None, code);
+        if manager.register(key).is_ok() {
+            ids.push((key.id(), action));
+        }
+    }
+    ids
+}
+
 fn setup_hotkeys() -> anyhow::Result<(GlobalHotKeyManager, u32, u32, u32)> {
     let manager = GlobalHotKeyManager::new()?;
     let play = HotKey::new(Some(Modifiers::ALT), Code::KeyX);
@@ -106,7 +199,34 @@ fn setup_hotkeys() -> anyhow::Result<(GlobalHotKeyManager, u32, u32, u32)> {
     Ok((manager, play_id, pause_id, stop_id))
 }
 
-fn attach_tray_and_hotkeys(proxy: EventLoopProxy<UiAction>) -> anyhow::Result<ExternalControls> {
+fn attach_tray_and_hotkeys(
+    proxy: EventLoopProxy<UiAction>,
+    state: Arc<PlayerStateMachine>,
+) -> anyhow::Result<ExternalControls> {
+    #[cfg(target_os = "linux")]
+    spawn_mpris(proxy.clone(), state);
+    #[cfg(not(target_os = "linux"))]
+    let _ = state;
+    #[cfg(target_os = "macos")]
+    let media = {
+        let config = souvlaki::PlatformConfig {
+            dbus_name: "rustamp",
+            display_name: "RustAMP",
+            hwnd: None,
+        };
+        match souvlaki::MediaControls::new(config) {
+            Ok(mut controls) => {
+                let media_proxy = proxy.clone();
+                let _ = controls.attach(move |event| {
+                    if let Some(action) = media_event_action(event) {
+                        let _ = media_proxy.send_event(action);
+                    }
+                });
+                Some(controls)
+            }
+            Err(_) => None,
+        }
+    };
     // On Linux the tray/menus go through GTK, which must be initialized first
     // (muda/tray-icon never call `gtk::init` themselves).
     #[cfg(target_os = "linux")]
@@ -162,11 +282,21 @@ fn attach_tray_and_hotkeys(proxy: EventLoopProxy<UiAction>) -> anyhow::Result<Ex
     let hotkeys = match setup_hotkeys() {
         Ok((manager, play_id, pause_id, stop_id)) => {
             let hotkey_proxy = proxy;
+            #[cfg(target_os = "windows")]
+            let media_ids = register_media_keys(&manager);
+            #[cfg(not(target_os = "windows"))]
+            let media_ids: Vec<(u32, UiAction)> = Vec::new();
             GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
                 if event.state != HotKeyState::Pressed {
                     return;
                 }
-                let action = if event.id == play_id {
+                let media = media_ids
+                    .iter()
+                    .find(|(id, _)| *id == event.id)
+                    .map(|(_, action)| action.clone());
+                let action = if media.is_some() {
+                    media
+                } else if event.id == play_id {
                     Some(UiAction::HotkeyPlay)
                 } else if event.id == pause_id {
                     Some(UiAction::HotkeyPause)
@@ -194,6 +324,8 @@ fn attach_tray_and_hotkeys(proxy: EventLoopProxy<UiAction>) -> anyhow::Result<Ex
     Ok(ExternalControls {
         _tray: tray,
         _hotkeys: hotkeys,
+        #[cfg(target_os = "macos")]
+        _media: media,
     })
 }
 
@@ -311,7 +443,10 @@ fn run_app() -> anyhow::Result<()> {
     };
 
     tracing::info!(target: "rustamp_app", "entering UI event loop");
-    run(state, audio, theme, dev_rx, attach_tray_and_hotkeys);
+    let media_state = Arc::clone(&state);
+    run(state, audio, theme, dev_rx, move |proxy| {
+        attach_tray_and_hotkeys(proxy, media_state)
+    });
     tracing::info!(target: "rustamp_app", "UI event loop exited");
     Ok(())
 }
