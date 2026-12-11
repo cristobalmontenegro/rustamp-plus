@@ -1,0 +1,270 @@
+//! Theme trait + factory.
+//!
+//! **Text:** all modern theme / overlay painting must use [`crate::ui_font`]
+//! with the active theme's [`crate::ui_font::UiTypeface`].
+
+use rustamp_core::eq::Equalizer;
+use rustamp_core::events::{PlaybackState, RepeatMode};
+
+use crate::hit_test::{SkinButton, WindowKind};
+use crate::icons::IconAtlas;
+use crate::modal::{ModalStyle, ThemeTypography};
+use crate::render::RgbaImage;
+use crate::themes::dark_studio::DarkStudioTheme;
+use crate::themes::rustamp_classic::RustampClassicTheme;
+use crate::ui_font::UiTypeface;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeId {
+    DarkStudio,
+    DarkStudioPixel,
+    RustampClassic,
+}
+
+impl ThemeId {
+    pub fn all() -> &'static [ThemeId] {
+        &[
+            ThemeId::DarkStudio,
+            ThemeId::DarkStudioPixel,
+            ThemeId::RustampClassic,
+        ]
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "dark_studio_pixel" | "dark-studio-pixel" | "darkstudiopixel" | "pixel" => {
+                ThemeId::DarkStudioPixel
+            }
+            "rustamp_classic" | "rustamp-classic" | "rustampclassic" | "classic" => {
+                ThemeId::RustampClassic
+            }
+            "dark_studio" | "dark-studio" | "darkstudio" => ThemeId::DarkStudio,
+            _ => ThemeId::DarkStudio,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThemeId::DarkStudio => "dark_studio",
+            ThemeId::DarkStudioPixel => "dark_studio_pixel",
+            ThemeId::RustampClassic => "rustamp_classic",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            ThemeId::DarkStudio => "Dark Studio",
+            ThemeId::DarkStudioPixel => "Dark Studio Pixel",
+            ThemeId::RustampClassic => "RUSTAMP Classic",
+        }
+    }
+
+    pub fn typeface(self) -> UiTypeface {
+        match self {
+            ThemeId::DarkStudio => UiTypeface::Clean,
+            ThemeId::DarkStudioPixel => UiTypeface::Pixel,
+            ThemeId::RustampClassic => UiTypeface::Pixel,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PlaylistRowView {
+    pub index: usize,
+    pub title: String,
+    /// UI selection (single-click / multi-select), not the playing track.
+    pub selected: bool,
+    /// Currently playing / current playlist index.
+    pub playing: bool,
+    pub favorite: bool,
+}
+
+/// Snapshot of UI state for theme painting.
+pub struct ThemeContext<'a> {
+    pub scale: u32,
+    /// Actual window inner size (for resizable windows / settings).
+    pub surface_w: u32,
+    pub surface_h: u32,
+    pub track_title: &'a str,
+    pub status_message: &'a str,
+    pub time_text: &'a str,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub volume: u8,
+    pub balance: u8,
+    pub playback: PlaybackState,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+    pub spectrum: &'a [f32],
+    pub playlist_rows: &'a [PlaylistRowView],
+    pub playlist_scroll: usize,
+    pub playlist_len: usize,
+    pub playlist_visible_rows: usize,
+    pub equalizer: &'a Equalizer,
+    /// When true, playlist is filtered to favorites only.
+    pub favorites_filter: bool,
+    /// Name of the active named playlist (toolbar).
+    pub active_playlist_name: &'a str,
+    /// Config UI scale percent (50..=300), not including doublesize.
+    pub ui_scale_setting: u32,
+    pub active_theme: ThemeId,
+    /// Settings tab index (0 = Appearance).
+    pub settings_tab: usize,
+    /// Whether companion windows are currently visible (for dock button state).
+    pub playlist_open: bool,
+    pub eq_open: bool,
+    /// Whether the tools window is currently visible.
+    pub tools_open: bool,
+    /// Whether the speed window is currently visible.
+    pub speed_open: bool,
+    /// Whether the analysis window is currently visible.
+    pub analysis_open: bool,
+    /// Whether the reverse window is currently visible.
+    pub reverse_open: bool,
+    // ── Tool state (rendered inside the tool windows) ──────────────────
+    /// Current playback rate (1.0 = normal).
+    pub playback_rate: f64,
+    /// Reverse playback enabled.
+    pub reverse_enabled: bool,
+    /// Normalization enabled and its target LUFS.
+    pub normalize_enabled: bool,
+    pub normalize_target_lufs: f64,
+    /// BPM sync enabled and its target BPM.
+    pub bpm_sync_enabled: bool,
+    pub bpm_sync_target_bpm: f64,
+    /// Measured BPM of the current track (if analyzed).
+    pub current_bpm: Option<f64>,
+    /// Measured LUFS of the current track (if analyzed).
+    pub current_lufs: Option<f64>,
+    /// True while a forensic analysis is running.
+    pub analysis_running: bool,
+    /// Crossfade duration in ms (mix window).
+    pub crossfade_ms: u32,
+    /// Folder the Tools window actions operate on.
+    pub tools_root: &'a str,
+    /// Last output of a library action.
+    pub tools_output: &'a str,
+    /// A library action is running.
+    pub tools_running: bool,
+    /// Pitch lock enabled (tempo changes, pitch constant).
+    pub pitch_lock: bool,
+    /// Mix / crossfade enabled.
+    pub mix_enabled: bool,
+}
+
+pub trait Theme: Send {
+    fn id(&self) -> ThemeId;
+    fn typeface(&self) -> UiTypeface {
+        self.id().typeface()
+    }
+    /// Typeface + glyph scale used across this theme (windows and overlays).
+    fn typography(&self) -> ThemeTypography {
+        self.modal_style().typography
+    }
+    /// Full popup theme (chrome + typography). Themes should override this.
+    fn modal_style(&self) -> ModalStyle {
+        match self.id() {
+            ThemeId::DarkStudio => ModalStyle::dark_studio(UiTypeface::Clean),
+            ThemeId::DarkStudioPixel => ModalStyle::dark_studio(UiTypeface::Pixel),
+            ThemeId::RustampClassic => ModalStyle::rustamp_classic(),
+        }
+    }
+    fn window_size(&self, kind: WindowKind, scale: u32) -> (u32, u32);
+    fn playlist_visible_rows(&self) -> usize;
+    /// Visible playlist rows for a given pixel height and scale.
+    fn playlist_visible_rows_for_height(&self, height_px: u32, scale: u32) -> usize {
+        let _ = (height_px, scale);
+        self.playlist_visible_rows()
+    }
+    fn paint_main(&mut self, ctx: &ThemeContext<'_>) -> RgbaImage;
+    fn paint_playlist(&mut self, ctx: &ThemeContext<'_>) -> RgbaImage;
+    fn paint_eq(&mut self, ctx: &ThemeContext<'_>) -> RgbaImage;
+    fn paint_settings(&mut self, ctx: &ThemeContext<'_>) -> RgbaImage;
+    /// Default tools window: same panel chrome as settings with tool actions.
+    fn paint_tools(&mut self, ctx: &ThemeContext<'_>) -> RgbaImage {
+        self.paint_settings(ctx)
+    }
+    /// Paint a tool window (speed/analysis/normalize/bpm sync/reverse/mix).
+    /// Defaults to the generic tools chrome; themes may override for richer content.
+    fn paint_tool_window(&mut self, ctx: &ThemeContext<'_>, kind: crate::hit_test::WindowKind) -> RgbaImage {
+        let _ = kind;
+        self.paint_tools(ctx)
+    }
+    fn hit_test(
+        &self,
+        kind: WindowKind,
+        x: i32,
+        y: i32,
+        scale: u32,
+        playlist_scroll: usize,
+        surface_w: u32,
+        surface_h: u32,
+    ) -> SkinButton;
+
+    /// Hit-test con contexto extra de la ventana de Settings (pestaña activa).
+    fn hit_test_with_tab(
+        &self,
+        kind: WindowKind,
+        x: i32,
+        y: i32,
+        scale: u32,
+        playlist_scroll: usize,
+        surface_w: u32,
+        surface_h: u32,
+        settings_tab: usize,
+    ) -> SkinButton {
+        let _ = settings_tab;
+        self.hit_test(kind, x, y, scale, playlist_scroll, surface_w, surface_h)
+    }
+
+    /// Dibuja un tooltip flotante (etiqueta de ayuda) sobre la imagen.
+    /// `x`,`y` es la posición del cursor en píxeles físicos de la ventana.
+    fn paint_tooltip(&mut self, img: &mut RgbaImage, text: &str, x: u32, y: u32, scale: u32) {
+        let _ = (img, text, x, y, scale);
+    }
+
+    /// Map click on volume slider → 0..=255
+    fn volume_from_x(&self, x: i32, scale: u32) -> u8;
+    fn balance_from_x(&self, x: i32, scale: u32) -> u8;
+    fn seek_ratio_from_x(&self, x: i32, scale: u32) -> f64;
+    fn eq_db_from_y(&self, y: i32, scale: u32) -> f32;
+    fn playlist_scroll_from_y(
+        &self,
+        y: i32,
+        scale: u32,
+        max_scroll: usize,
+        surface_h: u32,
+    ) -> usize;
+    fn ui_scale_from_x(&self, x: i32, scale: u32) -> u32;
+}
+
+pub fn create_theme(id: ThemeId) -> Box<dyn Theme> {
+    match id {
+        ThemeId::DarkStudio => Box::new(DarkStudioTheme::clean()),
+        ThemeId::DarkStudioPixel => Box::new(DarkStudioTheme::pixel()),
+        ThemeId::RustampClassic => Box::new(RustampClassicTheme::new()),
+    }
+}
+
+pub fn create_theme_from_config(theme: &str) -> Box<dyn Theme> {
+    create_theme(ThemeId::parse(theme))
+}
+
+/// Shared icon atlas helper for themes that need it.
+pub struct ThemeResources {
+    pub icons: IconAtlas,
+}
+
+impl ThemeResources {
+    pub fn new() -> Self {
+        Self {
+            icons: IconAtlas::new(),
+        }
+    }
+}
+
+impl Default for ThemeResources {
+    fn default() -> Self {
+        Self::new()
+    }
+}

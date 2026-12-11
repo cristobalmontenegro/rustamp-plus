@@ -1,0 +1,70 @@
+use serde::{Deserialize, Serialize};
+
+use crate::eq::Equalizer;
+use crate::media_location::MediaLocation;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RepeatMode {
+    Off,
+    All,
+    One,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TimeDisplayMode {
+    Elapsed,
+    Remaining,
+    Total,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlaybackState {
+    Stopped,
+    Playing,
+    Paused,
+}
+
+#[derive(Debug, Clone)]
+pub enum PlayerCommand {
+    Play,
+    Pause,
+    Stop,
+    /// Tear down the audio thread (used on app exit). Not a user transport control.
+    Shutdown,
+    StopAfterCurrent,
+    Previous,
+    Next,
+    SeekMs(i64),
+    SeekRelativeMs(i64),
+    SetVolume(u8),
+    SetBalance(u8),
+    LoadTrack(MediaLocation),
+    LoadPlaylist(Vec<MediaLocation>),
+    SetShuffle(bool),
+    SetRepeat(RepeatMode),
+    SetEqualizer(Equalizer),
+    SetCrossfadeMs(u32),
+    SetEqEnabled(bool),
+    /// Tape-style playback rate: 1.0 = normal, 0.5 = half speed, 2.0 = double.
+    SetPlaybackRate(f64),
+    /// Reverse playback: the current track is decoded and played backwards.
+    SetReverse(bool),
+    /// Normalization gain in dB, applied on top of user volume (0.0 = off).
+    SetNormalizationGainDb(f32),
+    /// Pitch lock: tempo changes but the pitch stays constant.
+    SetPitchLock(bool),
+}
+
+#[derive(Debug, Clone)]
+pub enum PlaybackEvent {
+    StateChanged(PlaybackState),
+    TrackChanged {
+        index: usize,
+        location: MediaLocation,
+        title: String,
+        duration_ms: u64,
+    },
+    PositionMs(u64),
+    Spectrum(Vec<f32>),
+    Error(String),
+}

@@ -1,0 +1,39 @@
+[package]
+name = "rustamp-app"
+description = "RustAMP nostalgic media player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "rustamp"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+global-hotkey = { workspace = true }
+muda = { workspace = true }
+parking_lot = { workspace = true }
+rustamp-audio = { workspace = true }
+rustamp-core = { workspace = true }
+rustamp-plugin-host = { workspace = true }
+rustamp-skin = { workspace = true }
+rustamp-ui = { workspace = true }
+serde_json = { workspace = true }
+tray-icon = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+winit = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+
+[build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[features]
+default = []

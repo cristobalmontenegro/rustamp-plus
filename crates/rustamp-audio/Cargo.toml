@@ -1,0 +1,33 @@
+[package]
+name = "rustamp-audio"
+description = "Audio engine for RustAMP"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+crossbeam-channel = { workspace = true }
+parking_lot = { workspace = true }
+rubato = { workspace = true }
+rustamp-core = { workspace = true }
+rustamp-plugin-host = { workspace = true }
+rustfft = { workspace = true }
+symphonia = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "cookies"] }
+infer = "0.16"
+url = "2"
+
+[dependencies.cpal]
+version = "0.17"
+optional = true
+
+[features]
+default = ["output"]
+output = ["cpal"]
+
+[dev-dependencies]
+hound = "3"
+tempfile = "3"

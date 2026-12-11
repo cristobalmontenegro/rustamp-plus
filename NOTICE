@@ -1,0 +1,10 @@
+RustAMP+
+========
+
+RustAMP+ es un fork de RustAMP, de oofz (Copyright (c) 2026 oofz),
+distribuido bajo MIT OR Apache-2.0. Los textos de licencia originales están en
+LICENSE-MIT y LICENSE-APACHE y se conservan sin cambios.
+
+Las modificaciones de RustAMP+ (incluido el crate rustamp-tools, port a Rust
+de MusicManager) se distribuyen bajo las mismas licencias, a elección del
+usuario.

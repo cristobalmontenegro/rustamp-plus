@@ -1,0 +1,5 @@
+Silkscreen by Jason Long
+https://github.com/googlefonts/silkscreen
+
+Licensed under the SIL Open Font License, Version 1.1
+https://scripts.sil.org/OFL

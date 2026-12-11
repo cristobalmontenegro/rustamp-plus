@@ -1,0 +1,4565 @@
+use std::collections::HashMap;
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use rustamp_audio::AudioEngineHandle;
+use rustamp_core::dev::{DevCommand, DevRequest, DevResponse};
+use rustamp_core::events::{PlaybackEvent, PlaybackState, PlayerCommand, TimeDisplayMode};
+use rustamp_core::{dev_trace, is_dev_mode, AppConfig};
+use rustamp_core::player::PlayerStateMachine;
+use rustamp_skin::hit_test::{SkinButton, WindowKind};
+use rustamp_skin::icons::{IconAtlas, IconId};
+use rustamp_skin::render::{crop_top, resize_to_exact, rgba_to_softbuffer_pixels};
+use rustamp_skin::theme::{create_theme, PlaylistRowView, Theme, ThemeContext, ThemeId};
+use rustamp_skin::themes::dark_studio::{MIN_PL_H, MIN_PL_W};
+use rustamp_skin::{rgba_stats, softbuffer_bg_pixel, softbuffer_stats, RgbaImage};
+use softbuffer::{Context, Surface};
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::{Icon, ResizeDirection, Window, WindowId};
+use winit::platform::x11::WindowAttributesExtX11;
+
+use crate::dialog::DialogService;
+use crate::dock::{dock_position, WindowRect};
+use crate::media::{
+    add_entry_to_named_playlist, apply_remote_entries, create_named_playlist, format_time_ms,
+    load_paths, play_playlist_index, remove_playlist_index, spawn_download_entry,
+    spawn_resolve_drive_url, spawn_scan_audio_dir, toggle_favorite,
+};
+
+/// Title-bar height (logical px at 100%) used for the windowshaded main window.
+const TITLE_BAR_H: u32 = 22;
+/// Height (logical px at 100%) of the transport-icon row shown under the
+/// title bar while the main window is windowshaded ("minimized to icons").
+const SHADED_TRANSPORT_H: u32 = 26;
+/// Paso de la velocidad de reproducción con los botones +/− (0.05×).
+const SPEED_STEP: f64 = 0.05;
+/// Acciones de la biblioteca disponibles en la ventana Tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum LibraryAction {
+    Rename,
+    Organize,
+    Consolidate,
+    Complete,
+    Dedupe,
+    Deps,
+}
+
+impl LibraryAction {
+    fn label(&self) -> &'static str {
+        match self {
+            LibraryAction::Rename => "Renombrar",
+            LibraryAction::Organize => "Organizar",
+            LibraryAction::Consolidate => "Consolidar",
+            LibraryAction::Complete => "Completar etiquetas",
+            LibraryAction::Dedupe => "Buscar duplicados",
+            LibraryAction::Deps => "Comprobar dependencias",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum WinKind {
+    Main,
+    Playlist,
+    Eq,
+    Settings,
+    Tools,
+    Speed,
+    Analysis,
+    Reverse,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SliderDrag {
+    Volume,
+    Balance,
+    Seek,
+    EqBand(usize),
+    EqPreamp,
+    UiScale,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContextAction {
+    Favorite,
+    AddToPlaylist,
+    Download,
+    Remove,
+}
+
+const CONTEXT_ACTIONS: [ContextAction; 4] = [
+    ContextAction::Favorite,
+    ContextAction::AddToPlaylist,
+    ContextAction::Download,
+    ContextAction::Remove,
+];
+
+impl ContextAction {
+    fn label(self, is_favorite: bool) -> &'static str {
+        match self {
+            // Star is drawn as an SVG icon; labels stay ASCII for all theme fonts.
+            ContextAction::Favorite => {
+                if is_favorite {
+                    "Unfavorite"
+                } else {
+                    "Favorite"
+                }
+            }
+            ContextAction::AddToPlaylist => "Add to Playlist",
+            ContextAction::Download => "Download...",
+            ContextAction::Remove => "Remove",
+        }
+    }
+}
+
+/// Actions from the system tray / global hotkeys (via EventLoopProxy).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiAction {
+    /// Open the playlist URL dialog (same as playlist "+ URL").
+    OpenUrlDialog,
+    OpenFiles,
+    OpenFolder,
+    Quit,
+    HotkeyPlay,
+    HotkeyPause,
+    HotkeyStop,
+}
+
+enum PendingDevWork {
+    FolderScan {
+        path: PathBuf,
+        rx: Receiver<Vec<PathBuf>>,
+        response_tx: Sender<DevResponse>,
+    },
+    UrlResolve {
+        url: String,
+        rx: Receiver<Result<Vec<(String, String)>, String>>,
+        response_tx: Sender<DevResponse>,
+    },
+    /// Folder dropped onto the playlist: scan async, append without autoplay.
+    DropScan {
+        path: PathBuf,
+        rx: Receiver<Vec<PathBuf>>,
+        response_tx: Sender<DevResponse>,
+    },
+}
+
+#[derive(Debug, Clone)]
+enum PlaylistOverlay {
+    None,
+    ContextMenu {
+        track_index: usize,
+        x: i32,
+        y: i32,
+    },
+    AddToPlaylist {
+        track_index: usize,
+    },
+    /// Paste/type a Google Drive (or future stream) URL into the playlist.
+    UrlInput {
+        buffer: String,
+        /// True while a background folder/file list is in flight.
+        loading: bool,
+    },
+    /// Dropdown of named playlists.
+    PlaylistPicker,
+    /// Menu from the playlist "+" button.
+    NewPlaylistMenu,
+    /// Confirm delete of the active playlist.
+    ConfirmDelete {
+        index: usize,
+        name: String,
+    },
+    /// Confirm removal of the current multi-selection (button "-" / Delete key).
+    ConfirmRemoveSelected {
+        count: usize,
+    },
+}
+
+/// Which control was hit inside the URL modal (scale-independent logic uses metrics).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UrlModalHit {
+    Outside,
+    Panel,
+    Paste,
+    Add,
+    Cancel,
+}
+
+struct WinState {
+    kind: WinKind,
+    visible: bool,
+    windowshade: bool,
+}
+
+struct WindowSurface {
+    window: Arc<Window>,
+    _context: Context<Arc<Window>>,
+    surface: Surface<Arc<Window>, Arc<Window>>,
+}
+
+pub struct RustampApp {
+    state: Arc<PlayerStateMachine>,
+    audio: AudioEngineHandle,
+    theme: Box<dyn Theme>,
+    doublesize: bool,
+    spectrum: Vec<f32>,
+    modifiers: ModifiersState,
+    windows: Vec<(Arc<Window>, WinState)>,
+    main_pos: PhysicalPosition<i32>,
+    surfaces: HashMap<WindowId, WindowSurface>,
+    cursor: PhysicalPosition<f64>,
+    render_frame_counts: HashMap<WindowId, u32>,
+    track_title: String,
+    status_message: String,
+    playback_state: PlaybackState,
+    dialog: DialogService,
+    pending_files_rx: Option<Receiver<Option<Vec<PathBuf>>>>,
+    pending_folder_rx: Option<Receiver<Option<PathBuf>>>,
+    /// Folder dialog for download, then background download result.
+    pending_download_rx: Option<(usize, Receiver<Option<PathBuf>>)>,
+    pending_download_result_rx: Option<Receiver<Result<PathBuf, String>>>,
+    /// Background folder scan after dialog / Dev LoadFolder.
+    pending_folder_scan_rx: Option<Receiver<Vec<PathBuf>>>,
+    /// Background Drive URL resolve (list only, not full audio download).
+    pending_url_load_rx: Option<Receiver<Result<Vec<(String, String)>, String>>>,
+    /// Clipboard read off UI thread (avoids OLE hang on Paste).
+    pending_clipboard_rx: Option<Receiver<Option<String>>>,
+    pending_dev: Option<PendingDevWork>,
+    dev_rx: Option<Receiver<DevRequest>>,
+    playlist_scroll: usize,
+    slider_drag: Option<SliderDrag>,
+    playlist_overlay: PlaylistOverlay,
+    last_paint: Instant,
+    /// Only repaint windows that need it (reduces lag while audio plays).
+    dirty_main: bool,
+    dirty_playlist: bool,
+    dirty_eq: bool,
+    dirty_settings: bool,
+    dirty_tools: bool,
+    dirty_speed: bool,
+    dirty_analysis: bool,
+    dirty_normalize: bool,
+    dirty_bpm_sync: bool,
+    dirty_reverse: bool,
+    dirty_mix: bool,
+    settings_tab: usize,
+    /// User-resized playlist inner size (physical px), when set.
+    playlist_custom_size: Option<PhysicalSize<u32>>,
+    /// Overlay icons (context menu stars, etc.) — themed via tint, not unicode glyphs.
+    icons: IconAtlas,
+    /// Last playlist row click (for double-click to play).
+    last_playlist_click: Option<(Instant, usize)>,
+    /// Drag-reorder: absolute playlist index being dragged.
+    playlist_drag_from: Option<usize>,
+    /// Anchor for Shift+click range selection in the playlist.
+    playlist_anchor: Option<usize>,
+    /// Title-bar window drag with magnetic dock snap.
+    window_drag: Option<WindowDrag>,
+    /// Last known position per aux window kind (used to restore re-created windows;
+    /// Wayland reports no outer position, so this is X11-only in practice).
+    window_pos: HashMap<WinKind, PhysicalPosition<i32>>,
+    /// Background scan after a folder is dropped onto the playlist.
+    pending_drop_scan_rx: Option<Receiver<Vec<PathBuf>>>,
+    // ── Estado de las ventanas de herramientas ───────────────────────────
+    /// Velocidad de reproducción actual (1.0 = normal).
+    playback_rate: f64,
+    /// Reproducción hacia atrás activada.
+    reverse_enabled: bool,
+    /// Pitch bloqueado: la velocidad cambia el tempo pero no el tono.
+    pitch_lock: bool,
+    /// Mezcla (crossfade) activada.
+    mix_enabled: bool,
+    /// Tooltip visible: (ventana, botón bajo el cursor).
+    hover_tooltip: Option<(WinKind, SkinButton)>,
+    /// Momento del último cambio de hover (para el retardo).
+    hover_since: Instant,
+    /// Normalización de volumen activada.
+    normalize_enabled: bool,
+    /// Objetivo de loudness para la normalización (LUFS).
+    normalize_target_lufs: f64,
+    /// Sincronización por tempo activada.
+    bpm_sync_enabled: bool,
+    /// BPM objetivo de la sincronización.
+    bpm_sync_target_bpm: f64,
+    /// BPM medido de la pista actual (si se ha analizado).
+    current_bpm: Option<f64>,
+    /// LUFS medidos de la pista actual (si se ha analizado).
+    current_lufs: Option<f64>,
+    /// Análisis forense en curso.
+    analysis_running: bool,
+    /// Resultado del análisis en segundo plano (BPM, LUFS).
+    analysis_result_rx: Option<Receiver<(Option<f64>, Option<f64>)>>,
+    /// Análisis masivo de la playlist en curso.
+    batch_analysis_running: bool,
+    /// Progreso del análisis masivo (completadas, totales).
+    batch_analysis_progress: (usize, usize),
+    /// Resultado masivo de la playlist recibido del hilo de análisis.
+    batch_analysis_rx: Option<Receiver<(usize, usize, Option<String>)>>,
+    /// Carpeta sobre la que operan las acciones de la biblioteca (Tools).
+    tools_root: PathBuf,
+    /// Salida de la última acción de biblioteca ejecutada.
+    tools_output: String,
+    /// Acción de biblioteca en curso (hilo aparte).
+    tools_running: bool,
+    /// Resultado de la acción de biblioteca en curso.
+    tools_result_rx: Option<Receiver<Result<String, String>>>,
+    /// Carpeta elegida para las acciones de biblioteca.
+    pending_tools_folder_rx: Option<Receiver<Option<PathBuf>>>,
+}
+
+struct WindowDrag {
+    kind: WinKind,
+    /// Last snapped/applied outer position of the primary dragged window.
+    last_pos: PhysicalPosition<i32>,
+    /// Companions that should move with this window (Main drag of a docked cluster).
+    group: Vec<(WinKind, i32, i32)>,
+    /// Windows excluded from magnetic snap for the duration of this drag
+    /// (the cluster that was docked at press — otherwise snap fights the drag).
+    snap_exclude: Vec<WinKind>,
+}
+
+impl RustampApp {
+    pub fn new(
+        state: Arc<PlayerStateMachine>,
+        audio: AudioEngineHandle,
+        theme: Box<dyn Theme>,
+        dev_rx: Option<Receiver<DevRequest>>,
+    ) -> Self {
+        let doublesize = state.config.read().doublesize;
+        Self {
+            state,
+            audio,
+            theme,
+            doublesize,
+            spectrum: Vec::new(),
+            modifiers: ModifiersState::default(),
+            windows: Vec::new(),
+            main_pos: PhysicalPosition::new(100, 100),
+            surfaces: HashMap::new(),
+            cursor: PhysicalPosition::new(0.0, 0.0),
+            render_frame_counts: HashMap::new(),
+            track_title: String::new(),
+            status_message: "Add files or a folder to start".into(),
+            playback_state: PlaybackState::Stopped,
+            dialog: DialogService::spawn(),
+            pending_files_rx: None,
+            pending_folder_rx: None,
+            pending_download_rx: None,
+            pending_download_result_rx: None,
+            pending_folder_scan_rx: None,
+            pending_url_load_rx: None,
+            pending_clipboard_rx: None,
+            pending_dev: None,
+            dev_rx,
+            playlist_scroll: 0,
+            slider_drag: None,
+            playlist_overlay: PlaylistOverlay::None,
+            last_paint: Instant::now() - Duration::from_secs(1),
+            dirty_main: true,
+            dirty_playlist: true,
+            dirty_eq: true,
+            dirty_settings: true,
+            dirty_tools: true,
+            dirty_speed: true,
+            dirty_analysis: true,
+            dirty_normalize: true,
+            dirty_bpm_sync: true,
+            dirty_reverse: true,
+            dirty_mix: true,
+            settings_tab: 0,
+            playlist_custom_size: None,
+            icons: IconAtlas::new(),
+            last_playlist_click: None,
+            playlist_drag_from: None,
+            playlist_anchor: None,
+            window_drag: None,
+            window_pos: HashMap::new(),
+            pending_drop_scan_rx: None,
+            playback_rate: 1.0,
+            reverse_enabled: false,
+            pitch_lock: false,
+            mix_enabled: false,
+            hover_tooltip: None,
+            hover_since: Instant::now(),
+            normalize_enabled: false,
+            normalize_target_lufs: -16.0,
+            bpm_sync_enabled: false,
+            bpm_sync_target_bpm: 128.0,
+            current_bpm: None,
+            current_lufs: None,
+            analysis_running: false,
+            analysis_result_rx: None,
+            batch_analysis_running: false,
+            batch_analysis_progress: (0, 0),
+            batch_analysis_rx: None,
+            tools_root: std::env::var("RUSTAMP_LIBRARY")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| {
+                    dirs::audio_dir().unwrap_or_else(|| PathBuf::from("."))
+                }),
+            tools_output: "Ready".into(),
+            tools_running: false,
+            tools_result_rx: None,
+            pending_tools_folder_rx: None,
+        }
+    }
+
+    fn mark_all_dirty(&mut self) {
+        self.dirty_main = true;
+        self.dirty_playlist = true;
+        self.dirty_eq = true;
+        self.dirty_settings = true;
+        self.dirty_tools = true;
+        self.dirty_speed = true;
+        self.dirty_analysis = true;
+        self.dirty_normalize = true;
+        self.dirty_bpm_sync = true;
+        self.dirty_reverse = true;
+        self.dirty_mix = true;
+        for (window, ws) in &self.windows {
+            if ws.visible {
+                window.request_redraw();
+            }
+        }
+    }
+
+    /// True when the UI must keep waking even without OS input.
+    /// Without this, winit defaults to `ControlFlow::Wait` and freezes seek/spectrum
+    /// plus makes playlist/EQ feel laggy until the mouse moves.
+    fn needs_ui_tick(&self) -> bool {
+        self.playback_state == PlaybackState::Playing
+            || !matches!(self.playlist_overlay, PlaylistOverlay::None)
+            || self.slider_drag.is_some()
+            || self.playlist_drag_from.is_some()
+            || self.window_drag.is_some()
+            || self.pending_files_rx.is_some()
+            || self.pending_folder_rx.is_some()
+            || self.pending_download_rx.is_some()
+            || self.pending_download_result_rx.is_some()
+            || self.pending_folder_scan_rx.is_some()
+            || self.pending_drop_scan_rx.is_some()
+            || self.pending_url_load_rx.is_some()
+            || self.pending_clipboard_rx.is_some()
+            || self.analysis_result_rx.is_some()
+            || self.tools_result_rx.is_some()
+            || self.pending_tools_folder_rx.is_some()
+            || self.pending_dev.is_some()
+            || self.dev_rx.is_some()
+    }
+
+    fn request_quit(&mut self, event_loop: &ActiveEventLoop) {
+        self.state.persist_library();
+        let _ = self.state.config.read().save();
+        // Shutdown + join owned by AudioEngineHandle::Drop after the loop returns.
+        event_loop.exit();
+    }
+
+    fn handle_ui_action(&mut self, event_loop: &ActiveEventLoop, action: UiAction) {
+        match action {
+            UiAction::OpenUrlDialog => {
+                self.show_window(WinKind::Playlist, event_loop);
+                self.open_url_dialog();
+                self.dirty_playlist = true;
+                self.dirty_main = true;
+            }
+            UiAction::OpenFiles => self.open_audio_files(),
+            UiAction::OpenFolder => self.open_audio_folder(),
+            UiAction::Quit => self.request_quit(event_loop),
+            UiAction::HotkeyPlay => self.audio.send(PlayerCommand::Play),
+            UiAction::HotkeyPause => self.audio.send(PlayerCommand::Pause),
+            UiAction::HotkeyStop => self.audio.send(PlayerCommand::Stop),
+        }
+    }
+
+    /// Request redraw only for dirty, visible windows (single paint path: RedrawRequested).
+    fn request_dirty_redraws(&self) {
+        for (window, ws) in &self.windows {
+            if !ws.visible {
+                continue;
+            }
+            let dirty = match ws.kind {
+                WinKind::Main => self.dirty_main,
+                WinKind::Playlist => self.dirty_playlist,
+                WinKind::Eq => self.dirty_eq,
+                WinKind::Settings => self.dirty_settings,
+                WinKind::Tools => self.dirty_tools,
+                WinKind::Speed => self.dirty_speed,
+                WinKind::Analysis => self.dirty_analysis,
+                WinKind::Reverse => self.dirty_reverse,
+            };
+            if dirty {
+                window.request_redraw();
+            }
+        }
+    }
+
+    /// Layout scale in hundredths (100% appearance → 150).
+    fn ui_scale(&self) -> u32 {
+        let cfg = self.state.config.read();
+        let percent = AppConfig::clamp_ui_scale_percent(cfg.ui_scale_percent);
+        let base = AppConfig::render_scale_x100(percent);
+        if self.doublesize {
+            base.saturating_mul(2)
+        } else {
+            base
+        }
+    }
+
+    fn ui_scale_percent(&self) -> u32 {
+        AppConfig::clamp_ui_scale_percent(self.state.config.read().ui_scale_percent)
+    }
+
+    fn win_kind_name(kind: WinKind) -> &'static str {
+        match kind {
+            WinKind::Main => "Main",
+            WinKind::Playlist => "Playlist",
+            WinKind::Eq => "Eq",
+            WinKind::Settings => "Settings",
+            WinKind::Tools => "Tools",
+            WinKind::Speed => "Speed",
+            WinKind::Analysis => "Analysis",
+            WinKind::Reverse => "Reverse",
+        }
+    }
+
+    fn scale(&self) -> u32 {
+        self.ui_scale()
+    }
+
+    fn to_window_kind(kind: WinKind) -> WindowKind {
+        match kind {
+            WinKind::Main => WindowKind::Main,
+            WinKind::Playlist => WindowKind::Playlist,
+            WinKind::Eq => WindowKind::Eq,
+            WinKind::Settings => WindowKind::Settings,
+            WinKind::Tools => WindowKind::Tools,
+            WinKind::Speed => WindowKind::Speed,
+            WinKind::Analysis => WindowKind::Analysis,
+            WinKind::Reverse => WindowKind::Reverse,
+        }
+    }
+
+    fn window_size(&self, kind: WinKind) -> PhysicalSize<u32> {
+        if kind == WinKind::Playlist {
+            if let Some(size) = self.playlist_custom_size {
+                return size;
+            }
+        }
+        let (w, h) = self.theme.window_size(Self::to_window_kind(kind), self.scale());
+        PhysicalSize::new(w, h)
+    }
+
+    fn persist_config(&self) {
+        let cfg = self.state.config.read().clone();
+        if let Err(err) = cfg.save() {
+            tracing::warn!(target: "rustamp_ui", error = %err, "failed to save config");
+        }
+    }
+
+    fn playlist_surface_size(&self) -> PhysicalSize<u32> {
+        self.window_size(WinKind::Playlist)
+    }
+
+    fn playlist_visible_count(&self) -> usize {
+        let size = self.playlist_surface_size();
+        self.theme
+            .playlist_visible_rows_for_height(size.height, self.scale())
+    }
+
+    fn resize_surface(
+        surface: &mut Surface<Arc<Window>, Arc<Window>>,
+        size: PhysicalSize<u32>,
+        context: &str,
+    ) -> bool {
+        if size.width == 0 || size.height == 0 {
+            tracing::warn!(
+                target: "rustamp_ui",
+                context,
+                width = size.width,
+                height = size.height,
+                "softbuffer resize skipped: zero dimension"
+            );
+            return false;
+        }
+        let Some(width) = NonZeroU32::new(size.width) else {
+            tracing::warn!(target: "rustamp_ui", context, width = size.width, "invalid width");
+            return false;
+        };
+        let Some(height) = NonZeroU32::new(size.height) else {
+            tracing::warn!(target: "rustamp_ui", context, height = size.height, "invalid height");
+            return false;
+        };
+        match surface.resize(width, height) {
+            Ok(()) => {
+                tracing::trace!(
+                    target: "rustamp_ui",
+                    context,
+                    width = size.width,
+                    height = size.height,
+                    "softbuffer surface resized"
+                );
+                true
+            }
+            Err(err) => {
+                tracing::error!(
+                    target: "rustamp_ui",
+                    context,
+                    width = size.width,
+                    height = size.height,
+                    error = %err,
+                    "softbuffer surface resize failed"
+                );
+                false
+            }
+        }
+    }
+
+    fn window_icon() -> Option<Icon> {
+        match rustamp_skin::app_icon_rgba() {
+            Ok((rgba, w, h)) => Icon::from_rgba(rgba, w, h)
+                .map_err(|e| {
+                    tracing::warn!(target: "rustamp_ui", error = %e, "invalid app icon rgba")
+                })
+                .ok(),
+            Err(e) => {
+                tracing::warn!(target: "rustamp_ui", error = %e, "failed to load app icon");
+                None
+            }
+        }
+    }
+
+    fn create_windows(&mut self, event_loop: &ActiveEventLoop) {
+        // Aux windows are created here once; afterwards they are destroyed on
+        // hide and re-created on show (see `toggle_window`/`destroy_window`).
+        // Wayland cannot hide a window (`set_visible` is a no-op there), so
+        // hiding must mean destroying the window.
+        for kind in [WinKind::Main, WinKind::Playlist, WinKind::Eq] {
+            self.create_window(kind, event_loop);
+        }
+    }
+
+    fn create_window(&mut self, kind: WinKind, event_loop: &ActiveEventLoop) {
+        if self.windows.iter().any(|(_, ws)| ws.kind == kind) {
+            return;
+        }
+
+        let app_icon = Self::window_icon();
+        let size = self.window_size(kind);
+        let scale = self.scale().max(1);
+        let mut attrs = Window::default_attributes()
+            .with_title("RustAMP")
+            .with_decorations(false)
+            .with_resizable(kind == WinKind::Playlist)
+            .with_inner_size(LogicalSize::new(size.width, size.height))
+            .with_position(self.main_pos)
+            .with_window_icon(app_icon.clone())
+            // All RustAMP windows share WM_CLASS / Wayland app_id so the
+            // desktop groups them as a single app (one entry in Alt+Tab / dock).
+            .with_name("rustamp", "RustAMP");
+        if kind == WinKind::Playlist {
+            attrs = attrs.with_min_inner_size(LogicalSize::new(
+                MIN_PL_W.saturating_mul(scale) / 100,
+                MIN_PL_H.saturating_mul(scale) / 100,
+            ));
+        }
+        // Re-creating an aux window: restore its last known position (X11 only;
+        // Wayland reports no outer position and ignores with_position).
+        if let Some(pos) = self.window_pos.get(&kind).copied() {
+            attrs = attrs.with_position(pos);
+        }
+        let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+
+        // Classic stack: Main on top, EQ under it, Playlist under EQ.
+        if kind != WinKind::Main && !self.window_pos.contains_key(&kind) {
+            let main = self.window_size(WinKind::Main);
+            let eq = self.window_size(WinKind::Eq);
+            let offset = match kind {
+                WinKind::Eq => (0, main.height as i32),
+                WinKind::Playlist => (0, main.height as i32 + eq.height as i32),
+                WinKind::Settings => (main.width as i32 / 4, main.height as i32 + 16),
+                WinKind::Tools => (main.width as i32 / 2, main.height as i32 + 16),
+                WinKind::Speed => (main.width as i32 / 3, main.height as i32 + 32),
+                WinKind::Analysis => (main.width as i32 / 2, main.height as i32 + 32),
+                WinKind::Reverse => (main.width as i32 / 5, main.height as i32 + 64),
+                WinKind::Main => (0, 0),
+            };
+            let _ = window.set_outer_position(PhysicalPosition::new(
+                self.main_pos.x + offset.0,
+                self.main_pos.y + offset.1,
+            ));
+        }
+
+        let context = Context::new(window.clone()).expect("softbuffer context");
+        let mut surface = Surface::new(&context, window.clone()).expect("softbuffer surface");
+        let inner = window.inner_size();
+        let scale = window.scale_factor();
+        tracing::info!(
+            target: "rustamp_ui",
+            window = Self::win_kind_name(kind),
+            window_id = ?window.id(),
+            requested = ?size,
+            inner = ?inner,
+            scale_factor = scale,
+            "created window"
+        );
+        if !Self::resize_surface(&mut surface, inner, "create_windows") {
+            tracing::error!(
+                target: "rustamp_ui",
+                window = Self::win_kind_name(kind),
+                "initial softbuffer resize failed"
+            );
+        }
+
+        self.surfaces.insert(
+            window.id(),
+            WindowSurface {
+                window: window.clone(),
+                _context: context,
+                surface,
+            },
+        );
+
+        window.set_visible(true);
+        self.windows.push((
+            window,
+            WinState {
+                kind,
+                visible: true,
+                windowshade: false,
+            },
+        ));
+        match kind {
+            WinKind::Main => self.dirty_main = true,
+            WinKind::Playlist => self.dirty_playlist = true,
+            WinKind::Eq => self.dirty_eq = true,
+            WinKind::Settings => self.dirty_settings = true,
+            WinKind::Tools => self.dirty_tools = true,
+            WinKind::Speed => self.dirty_speed = true,
+            WinKind::Analysis => self.dirty_analysis = true,
+            WinKind::Reverse => self.dirty_reverse = true,
+        }
+        // Honor persisted windowshade on the main window.
+        if kind == WinKind::Main && self.state.config.read().windowshade {
+            self.set_main_windowshade(true);
+        }
+    }
+
+    /// Destroy an aux window entirely (Wayland cannot hide windows).
+    /// The main window can never be destroyed this way.
+    fn destroy_window(&mut self, kind: WinKind) {
+        if kind == WinKind::Main {
+            return;
+        }
+        let pos: Option<PhysicalPosition<i32>> = self
+            .windows
+            .iter()
+            .find(|(_, ws)| ws.kind == kind)
+            .and_then(|(window, _)| window.outer_position().ok());
+        if let Some(pos) = pos {
+            self.window_pos.insert(kind, pos);
+        }
+        let ids: Vec<WindowId> = self
+            .windows
+            .iter()
+            .filter(|(_, ws)| ws.kind == kind)
+            .map(|(window, _)| window.id())
+            .collect();
+        for id in ids {
+            self.surfaces.remove(&id);
+            self.windows.retain(|(window, _)| window.id() != id);
+        }
+        tracing::debug!(
+            target: "rustamp_ui",
+            window = Self::win_kind_name(kind),
+            "window destroyed"
+        );
+        // El botón del dock cambia de estado (abierto/cerrado): hay que repintar.
+        self.dirty_main = true;
+    }
+
+    fn show_window(&mut self, kind: WinKind, event_loop: &ActiveEventLoop) {
+        self.create_window(kind, event_loop);
+        match kind {
+            WinKind::Playlist => self.dirty_playlist = true,
+            WinKind::Eq => self.dirty_eq = true,
+            WinKind::Settings => self.dirty_settings = true,
+            WinKind::Tools => self.dirty_tools = true,
+            WinKind::Speed => self.dirty_speed = true,
+            WinKind::Analysis => self.dirty_analysis = true,
+            WinKind::Reverse => self.dirty_reverse = true,
+            _ => {}
+        }
+        if let Some((window, ws)) = self.windows.iter_mut().find(|(_, ws)| ws.kind == kind) {
+            ws.visible = true;
+            window.set_visible(true);
+            window.focus_window();
+        }
+        // El botón del dock se marca como activo.
+        self.dirty_main = true;
+    }
+
+    fn toggle_window(&mut self, kind: WinKind, event_loop: &ActiveEventLoop) {
+        // El botón del dock refleja si la ventana está abierta: hay que
+        // repintar la ventana principal en ambos sentidos.
+        self.dirty_main = true;
+        if kind == WinKind::Main {
+            // Main can't be destroyed (owns audio + UI state): classic hide/show.
+            for (window, ws) in &mut self.windows {
+                if ws.kind == WinKind::Main {
+                    ws.visible = !ws.visible;
+                    window.set_visible(ws.visible);
+                }
+            }
+            return;
+        }
+        if self.windows.iter().any(|(_, ws)| ws.kind == kind) {
+            self.destroy_window(kind);
+        } else {
+            self.show_window(kind, event_loop);
+        }
+    }
+
+    /// Resize the main window to only its title bar (classic windowshade) or back.
+    fn set_main_windowshade(&mut self, shaded: bool) {
+        let scale = self.scale().max(1);
+        let (width, full_height) = {
+            let size = self.window_size(WinKind::Main);
+            (size.width, size.height)
+        };
+        let height = if shaded {
+            ((TITLE_BAR_H + SHADED_TRANSPORT_H).saturating_mul(scale) / 100).max(1)
+        } else {
+            full_height
+        };
+        for (window, ws) in &mut self.windows {
+            if ws.kind == WinKind::Main {
+                ws.windowshade = shaded;
+                // The main window is locked to its size (min == max), so a
+                // resize would be clamped by the compositor. Clear the hints,
+                // resize, then re-lock to exactly the target size.
+                window.set_min_inner_size::<LogicalSize<u32>>(None);
+                window.set_max_inner_size::<LogicalSize<u32>>(None);
+                let _ = window.request_inner_size(LogicalSize::new(width, height));
+                window.set_min_inner_size(Some(LogicalSize::new(width, height)));
+                window.set_max_inner_size(Some(LogicalSize::new(width, height)));
+            }
+        }
+        self.state.config.write().windowshade = shaded;
+        self.persist_config();
+        self.dirty_main = true;
+    }
+
+    fn toggle_windowshade(&mut self) {
+        let shaded = self
+            .windows
+            .iter()
+            .find(|(_, ws)| ws.kind == WinKind::Main)
+            .map(|(_, ws)| ws.windowshade)
+            .unwrap_or(false);
+        self.set_main_windowshade(!shaded);
+    }
+
+    fn paint_window(&mut self, kind: WinKind, size: PhysicalSize<u32>, detailed: bool) -> rustamp_skin::RgbaImage {
+        let scale = self.scale();
+        let pos = *self.state.position_ms.read();
+        let dur = *self.state.duration_ms.read();
+        let time_mode = *self.state.time_display.read();
+        let time_text = match time_mode {
+            TimeDisplayMode::Elapsed => {
+                if dur > 0 {
+                    format!("{}/{}", format_time_ms(pos), format_time_ms(dur))
+                } else {
+                    format_time_ms(pos)
+                }
+            }
+            TimeDisplayMode::Remaining => {
+                if dur > pos {
+                    format!("-{}", format_time_ms(dur - pos))
+                } else {
+                    "-0:00".into()
+                }
+            }
+            TimeDisplayMode::Total => format_time_ms(dur),
+        };
+
+        let (volume, balance, ui_scale_setting, theme_name) = {
+            let cfg = self.state.config.read();
+            (
+                cfg.volume,
+                cfg.balance,
+                AppConfig::clamp_ui_scale_percent(cfg.ui_scale_percent),
+                cfg.theme.clone(),
+            )
+        };
+        let shuffle = self.state.playlist.read().shuffle();
+        let repeat = *self.state.repeat.read();
+        let equalizer = self.state.equalizer.read().clone();
+        let favorites_filter = *self.state.favorites_filter.read();
+        let pl = self.state.playlist.read();
+        let current = pl.current_index();
+        let visible_indices = pl.visible_indices(favorites_filter);
+        let playlist_len = visible_indices.len();
+        let visible = if kind == WinKind::Playlist {
+            self.theme
+                .playlist_visible_rows_for_height(size.height, scale)
+        } else {
+            self.playlist_visible_count()
+        };
+        let max_scroll = playlist_len.saturating_sub(visible);
+        let scroll = self.playlist_scroll.min(max_scroll);
+        let mut rows = Vec::new();
+        for vis in 0..visible {
+            if let Some(&index) = visible_indices.get(scroll + vis) {
+                if let Some(entry) = pl.entries().get(index) {
+                    rows.push(PlaylistRowView {
+                        index,
+                        title: entry.display_title().to_string(),
+                        selected: entry.selected,
+                        playing: Some(index) == current,
+                        favorite: entry.favorite,
+                    });
+                }
+            }
+        }
+        drop(pl);
+        let active_playlist_name = self.state.library.read().active_name().to_string();
+        let playlist_open = self
+            .windows
+            .iter()
+            .any(|(_, ws)| ws.kind == WinKind::Playlist && ws.visible);
+        let eq_open = self
+            .windows
+            .iter()
+            .any(|(_, ws)| ws.kind == WinKind::Eq && ws.visible);
+        let tools_open = self
+            .windows
+            .iter()
+            .any(|(_, ws)| ws.kind == WinKind::Tools && ws.visible);
+
+        let ctx = ThemeContext {
+            scale,
+            surface_w: size.width,
+            surface_h: size.height,
+            track_title: &self.track_title,
+            status_message: &self.status_message,
+            time_text: &time_text,
+            position_ms: pos,
+            duration_ms: dur,
+            volume,
+            balance,
+            playback: self.playback_state,
+            shuffle,
+            repeat,
+            spectrum: &self.spectrum,
+            playlist_rows: &rows,
+            playlist_scroll: scroll,
+            playlist_len,
+            playlist_visible_rows: visible,
+            equalizer: &equalizer,
+            favorites_filter,
+            active_playlist_name: &active_playlist_name,
+            ui_scale_setting,
+            active_theme: ThemeId::parse(&theme_name),
+            settings_tab: self.settings_tab,
+            playlist_open,
+            eq_open,
+            tools_open,
+            speed_open: self
+                .windows
+                .iter()
+                .any(|(_, ws)| ws.kind == WinKind::Speed && ws.visible),
+            analysis_open: self
+                .windows
+                .iter()
+                .any(|(_, ws)| ws.kind == WinKind::Analysis && ws.visible),
+            reverse_open: self
+                .windows
+                .iter()
+                .any(|(_, ws)| ws.kind == WinKind::Reverse && ws.visible),
+            playback_rate: self.playback_rate,
+            reverse_enabled: self.reverse_enabled,
+            normalize_enabled: self.normalize_enabled,
+            normalize_target_lufs: self.normalize_target_lufs,
+            bpm_sync_enabled: self.bpm_sync_enabled,
+            bpm_sync_target_bpm: self.bpm_sync_target_bpm,
+            current_bpm: self.current_bpm,
+            current_lufs: self.current_lufs,
+            analysis_running: self.analysis_running,
+            crossfade_ms: self.state.config.read().crossfade_ms,
+            tools_root: &self.tools_root.display().to_string(),
+            tools_output: &self.tools_output,
+            tools_running: self.tools_running,
+            pitch_lock: self.pitch_lock,
+            mix_enabled: self.mix_enabled,
+        };
+
+        let mut img = match kind {
+            WinKind::Main => self.theme.paint_main(&ctx),
+            WinKind::Playlist => self.theme.paint_playlist(&ctx),
+            WinKind::Eq => self.theme.paint_eq(&ctx),
+            WinKind::Settings => self.theme.paint_settings(&ctx),
+            WinKind::Tools => self.theme.paint_tools(&ctx),
+            WinKind::Speed | WinKind::Analysis | WinKind::Reverse => {
+                self.theme.paint_tool_window(&ctx, Self::to_window_kind(kind))
+            }
+        };
+
+        if kind == WinKind::Playlist {
+            self.paint_playlist_overlay(&mut img, scale);
+        }
+
+        // Windowshaded main: title-bar strip of the normal render plus a row of
+        // transport icons (Prev | Play/Pause | Stop | Next) underneath — never a
+        // rescale, which looks broken on a skin; the user asked for a minimal
+        // "classic Winamp windowshade with controls" mode.
+        let main_shaded = kind == WinKind::Main
+            && self
+                .windows
+                .iter()
+                .any(|(_, ws)| ws.kind == WinKind::Main && ws.windowshade);
+        let size = if main_shaded {
+            let title_h = (TITLE_BAR_H.saturating_mul(scale) / 100).max(1);
+            let row_h = (SHADED_TRANSPORT_H.saturating_mul(scale) / 100).max(1);
+            let title = crop_top(&img, title_h);
+            img = Self::paint_shaded_transport(
+                &title,
+                row_h,
+                scale,
+                self.playback_state == PlaybackState::Playing,
+                self.theme.modal_style(),
+                &mut self.icons,
+            );
+            PhysicalSize::new(size.width, title_h + row_h)
+        } else {
+            size
+        };
+
+        let resized = resize_to_exact(&img, size.width, size.height);
+        if detailed {
+            tracing::debug!(
+                target: "rustamp_ui",
+                window = Self::win_kind_name(kind),
+                theme = self.theme.id().as_str(),
+                target_size = ?size,
+                before = ?rgba_stats(&img),
+                after = ?rgba_stats(&resized),
+                "paint_window"
+            );
+        }
+        resized
+    }
+
+    /// Hit boxes (physical px) for the four transport icons of the
+    /// windowshaded main window. Shared by paint and hit-testing.
+    fn shaded_transport_rects(scale: u32, width: u32) -> [(SkinButton, i32, i32, i32, i32); 4] {
+        let s = scale.max(1) as i64;
+        let box_w = (32 * s / 100) as i32;
+        let gap = (8 * s / 100) as i32;
+        let row_y = (TITLE_BAR_H as i64 * s / 100) as i32;
+        let row_h = (SHADED_TRANSPORT_H as i64 * s / 100) as i32;
+        let total = 4 * box_w + 3 * gap;
+        let x0 = (width as i32 - total) / 2;
+        [
+            (SkinButton::Previous, x0, row_y, box_w, row_h),
+            (SkinButton::Play, x0 + box_w + gap, row_y, box_w, row_h),
+            (SkinButton::Stop, x0 + 2 * (box_w + gap), row_y, box_w, row_h),
+            (SkinButton::Next, x0 + 3 * (box_w + gap), row_y, box_w, row_h),
+        ]
+    }
+
+    /// Append the icon-only transport row (Prev | Play/Pause | Stop | Next) to the
+    /// cropped title-bar strip of the windowshaded main window.
+    fn paint_shaded_transport(
+        title: &RgbaImage,
+        row_h: u32,
+        scale: u32,
+        playing: bool,
+        style: rustamp_skin::modal::ModalStyle,
+        icons: &mut IconAtlas,
+    ) -> RgbaImage {
+        let width = title.width();
+        let title_h = title.height();
+        let mut out = RgbaImage::from_pixel(width, title_h + row_h, image::Rgba(style.panel));
+        image::imageops::overlay(&mut out, title, 0, 0);
+        // 1px divider line separating the title bar from the transport row.
+        let dy = title_h;
+        for x in 0..width {
+            out.put_pixel(x, dy, image::Rgba(style.divider));
+        }
+        let s = scale.max(1) as i64;
+        let icon = ((16 * s / 100).max(10)) as u32;
+        let rgb = |c: [u8; 4]| [c[0], c[1], c[2]];
+        for (button, x, _y, w, _h) in Self::shaded_transport_rects(scale, width) {
+            let id = match button {
+                SkinButton::Previous => IconId::Prev,
+                SkinButton::Play => {
+                    if playing {
+                        IconId::Pause
+                    } else {
+                        IconId::Play
+                    }
+                }
+                SkinButton::Stop => IconId::Stop,
+                SkinButton::Next => IconId::Next,
+                _ => continue,
+            };
+            let tint = rgb(if button == SkinButton::Play {
+                style.accent
+            } else {
+                style.text
+            });
+            let ix = (x as i64 + (w as i64 - icon as i64) / 2).max(0) as u32;
+            let iy = title_h + row_h.saturating_sub(icon) / 2;
+            icons.blit_tinted(&mut out, id, ix, iy, icon, tint);
+        }
+        out
+    }
+
+    /// Convert 1× design units to surface pixels.
+    /// `scale` is layout hundredths (100% UI → 150), matching dark_studio `su`/`sx`.
+    #[inline]
+    fn sp(v: u32, scale: u32) -> u32 {
+        (u64::from(v) * u64::from(scale.max(1)) / 100) as u32
+    }
+
+    #[inline]
+    fn spi(v: i32, scale: u32) -> i32 {
+        (i64::from(v) * i64::from(scale.max(1)) / 100) as i32
+    }
+
+    fn context_menu_metrics(scale: u32) -> (u32, u32, u32) {
+        (Self::sp(18, scale), Self::sp(128, scale), Self::sp(4, scale))
+    }
+
+    /// Force playlist window to repaint (overlays, menus).
+    fn mark_playlist_dirty(&mut self) {
+        self.dirty_playlist = true;
+        for (window, ws) in &self.windows {
+            if ws.visible && ws.kind == WinKind::Playlist {
+                window.request_redraw();
+            }
+        }
+    }
+
+    /// All overlay text/chrome goes through [`Theme::modal_style`] (typeface + size + colors).
+    fn paint_playlist_overlay(&mut self, img: &mut RgbaImage, scale: u32) {
+        let style = self.theme.modal_style();
+        match &self.playlist_overlay.clone() {
+            PlaylistOverlay::None => {}
+            PlaylistOverlay::ContextMenu {
+                track_index,
+                x,
+                y,
+            } => {
+                let is_fav = self
+                    .state
+                    .playlist
+                    .read()
+                    .entries()
+                    .get(*track_index)
+                    .map(|e| e.favorite)
+                    .unwrap_or(false);
+                let (item_h, menu_w, pad) = Self::context_menu_metrics(scale);
+                let menu_h = item_h * CONTEXT_ACTIONS.len() as u32 + pad * 2;
+                let mut mx = (*x as u32).min(img.width().saturating_sub(menu_w));
+                let mut my = (*y as u32).min(img.height().saturating_sub(menu_h));
+                if *x < 0 {
+                    mx = 0;
+                }
+                if *y < 0 {
+                    my = 0;
+                }
+                style.paint_panel(img, mx, my, menu_w, menu_h, Some(style.accent));
+                let icon_sz = Self::sp(12, scale);
+                for (i, action) in CONTEXT_ACTIONS.iter().enumerate() {
+                    let iy = my + pad + i as u32 * item_h;
+                    let mut text_x = mx + Self::sp(8, scale);
+                    if *action == ContextAction::Favorite {
+                        let icon = if is_fav {
+                            IconId::StarFill
+                        } else {
+                            IconId::Star
+                        };
+                        let tint = if is_fav {
+                            [style.accent[0], style.accent[1], style.accent[2]]
+                        } else {
+                            [style.text[0], style.text[1], style.text[2]]
+                        };
+                        self.icons.blit_tinted(
+                            img,
+                            icon,
+                            text_x,
+                            iy + item_h.saturating_sub(icon_sz) / 2,
+                            icon_sz,
+                            tint,
+                        );
+                        text_x += icon_sz + Self::sp(4, scale);
+                    }
+                    style.draw_body(
+                        img,
+                        text_x,
+                        iy + Self::sp(4, scale),
+                        action.label(is_fav),
+                        style.text,
+                        scale,
+                    );
+                }
+            }
+            PlaylistOverlay::AddToPlaylist { track_index } => {
+                let names = self.state.library.read().names();
+                let row_h = Self::sp(18, scale);
+                let panel_w = Self::sp(200, scale);
+                let rows = names.len() as u32 + 2; // title + names + new
+                let panel_h = row_h * rows + Self::sp(16, scale);
+                let px = img.width().saturating_sub(panel_w) / 2;
+                let py = img.height().saturating_sub(panel_h) / 2;
+                style.paint_panel(img, px, py, panel_w, panel_h, Some(style.accent));
+                style.draw_body(
+                    img,
+                    px + Self::sp(8, scale),
+                    py + Self::sp(6, scale),
+                    &format!("Add track {} to...", track_index + 1),
+                    style.accent,
+                    scale,
+                );
+                for (i, name) in names.iter().enumerate() {
+                    let iy = py + Self::sp(8, scale) + row_h * (i as u32 + 1);
+                    style.draw_body(
+                        img,
+                        px + Self::sp(10, scale),
+                        iy + Self::sp(3, scale),
+                        name,
+                        style.text,
+                        scale,
+                    );
+                }
+                let new_y = py + Self::sp(8, scale) + row_h * (names.len() as u32 + 1);
+                style.draw_body(
+                    img,
+                    px + Self::sp(10, scale),
+                    new_y + Self::sp(3, scale),
+                    "+ New playlist",
+                    style.accent,
+                    scale,
+                );
+            }
+            PlaylistOverlay::NewPlaylistMenu => {
+                let row_h = Self::sp(18, scale);
+                let panel_w = (img.width().saturating_sub(Self::sp(20, scale))).min(Self::sp(220, scale));
+                let panel_h = row_h * 2 + Self::sp(14, scale);
+                let px = Self::sp(8, scale);
+                let py = Self::sp(44, scale);
+                style.paint_panel(img, px, py, panel_w, panel_h, Some(style.accent));
+                style.draw_body(
+                    img,
+                    px + Self::sp(8, scale),
+                    py + Self::sp(6, scale),
+                    "Empty playlist",
+                    style.text,
+                    scale,
+                );
+                style.draw_body(
+                    img,
+                    px + Self::sp(8, scale),
+                    py + Self::sp(6, scale) + row_h,
+                    "Create from current",
+                    style.accent,
+                    scale,
+                );
+            }
+            PlaylistOverlay::PlaylistPicker => {
+                let names = self.state.library.read().names();
+                let active = self.state.library.read().active_index();
+                let row_h = Self::sp(16, scale);
+                let panel_w = (img.width().saturating_sub(Self::sp(20, scale))).min(Self::sp(240, scale));
+                let extra = 2u32;
+                let panel_h =
+                    row_h * (names.len().max(1) as u32 + extra) + Self::sp(18, scale);
+                let px = Self::sp(8, scale);
+                let py = Self::sp(44, scale);
+                style.paint_panel(img, px, py, panel_w, panel_h, Some(style.accent));
+                for (i, name) in names.iter().enumerate() {
+                    let iy = py + Self::sp(6, scale) + i as u32 * row_h;
+                    if i == active {
+                        style.paint_selected_row(
+                            img,
+                            px + Self::sp(2, scale),
+                            iy,
+                            panel_w.saturating_sub(Self::sp(4, scale)),
+                            row_h,
+                        );
+                    }
+                    style.draw_body(
+                        img,
+                        px + Self::sp(8, scale),
+                        iy + Self::sp(2, scale),
+                        name,
+                        if i == active { style.accent } else { style.text },
+                        scale,
+                    );
+                }
+                let base = py + Self::sp(8, scale) + names.len().max(1) as u32 * row_h;
+                style.paint_divider(
+                    img,
+                    px + Self::sp(6, scale),
+                    base,
+                    panel_w.saturating_sub(Self::sp(12, scale)),
+                    Self::sp(1, scale),
+                );
+                style.draw_caption(
+                    img,
+                    px + Self::sp(8, scale),
+                    base + Self::sp(4, scale),
+                    "+ Empty playlist",
+                    style.muted,
+                    scale,
+                );
+                style.draw_body(
+                    img,
+                    px + Self::sp(8, scale),
+                    base + Self::sp(4, scale) + row_h,
+                    "+ Create playlist from current",
+                    style.accent,
+                    scale,
+                );
+            }
+            PlaylistOverlay::ConfirmRemoveSelected { count } => {
+                let panel_w = Self::sp(220, scale);
+                let panel_h = Self::sp(70, scale);
+                let px = img.width().saturating_sub(panel_w) / 2;
+                let py = img.height().saturating_sub(panel_h) / 2;
+                style.paint_panel(img, px, py, panel_w, panel_h, Some(style.danger));
+                style.draw_body(
+                    img,
+                    px + Self::sp(8, scale),
+                    py + Self::sp(10, scale),
+                    &format!("Remove {count} tracks?"),
+                    style.text,
+                    scale,
+                );
+                style.draw_caption(
+                    img,
+                    px + Self::sp(8, scale),
+                    py + Self::sp(28, scale),
+                    "Files on disk are never deleted",
+                    style.muted,
+                    scale,
+                );
+                let bw = Self::sp(70, scale);
+                let by = py + Self::sp(46, scale);
+                let btn_h = Self::sp(16, scale);
+                style.paint_button(img, px + Self::sp(20, scale), by, bw, btn_h, true);
+                style.draw_caption(
+                    img,
+                    px + Self::sp(32, scale),
+                    by + Self::sp(3, scale),
+                    "Remove",
+                    style.on_danger,
+                    scale,
+                );
+                let can_x = px + panel_w.saturating_sub(bw + Self::sp(20, scale));
+                style.paint_button(img, can_x, by, bw, btn_h, false);
+                style.draw_caption(
+                    img,
+                    px + panel_w.saturating_sub(bw + Self::sp(8, scale)),
+                    by + Self::sp(3, scale),
+                    "Cancel",
+                    style.text,
+                    scale,
+                );
+            }
+            PlaylistOverlay::ConfirmDelete { name, .. } => {
+                let panel_w = Self::sp(220, scale);
+                let panel_h = Self::sp(70, scale);
+                let px = img.width().saturating_sub(panel_w) / 2;
+                let py = img.height().saturating_sub(panel_h) / 2;
+                style.paint_panel(img, px, py, panel_w, panel_h, Some(style.danger));
+                style.draw_body(
+                    img,
+                    px + Self::sp(8, scale),
+                    py + Self::sp(10, scale),
+                    &format!("Delete \"{name}\"?"),
+                    style.text,
+                    scale,
+                );
+                style.draw_caption(
+                    img,
+                    px + Self::sp(8, scale),
+                    py + Self::sp(28, scale),
+                    "Tracks removed from library only",
+                    style.muted,
+                    scale,
+                );
+                let bw = Self::sp(70, scale);
+                let by = py + Self::sp(46, scale);
+                let btn_h = Self::sp(16, scale);
+                style.paint_button(img, px + Self::sp(20, scale), by, bw, btn_h, true);
+                style.draw_caption(
+                    img,
+                    px + Self::sp(32, scale),
+                    by + Self::sp(3, scale),
+                    "Delete",
+                    style.on_danger,
+                    scale,
+                );
+                let can_x = px + panel_w.saturating_sub(bw + Self::sp(20, scale));
+                style.paint_button(img, can_x, by, bw, btn_h, false);
+                style.draw_caption(
+                    img,
+                    px + panel_w.saturating_sub(bw + Self::sp(8, scale)),
+                    by + Self::sp(3, scale),
+                    "Cancel",
+                    style.text,
+                    scale,
+                );
+            }
+            PlaylistOverlay::UrlInput { buffer, loading } => {
+                let (panel_w, panel_h, px, py, btn_y, btn_h, btn_w) =
+                    Self::url_modal_layout(img.width(), img.height(), scale);
+                style.paint_panel(img, px, py, panel_w, panel_h, Some(style.accent));
+                style.draw_body(
+                    img,
+                    px + Self::sp(8, scale),
+                    py + Self::sp(8, scale),
+                    if *loading {
+                        "Listing Drive folder..."
+                    } else {
+                        "Add Google Drive URL"
+                    },
+                    style.accent,
+                    scale,
+                );
+                style.paint_input(
+                    img,
+                    px + Self::sp(8, scale),
+                    py + Self::sp(26, scale),
+                    panel_w.saturating_sub(Self::sp(16, scale)),
+                    Self::sp(18, scale),
+                );
+                let display = if buffer.is_empty() {
+                    "Paste link (Ctrl+V or Paste)"
+                } else {
+                    buffer.as_str()
+                };
+                style.draw_body(
+                    img,
+                    px + Self::sp(12, scale),
+                    py + Self::sp(30, scale),
+                    display,
+                    if buffer.is_empty() {
+                        style.muted
+                    } else {
+                        style.text
+                    },
+                    scale,
+                );
+                style.draw_caption(
+                    img,
+                    px + Self::sp(8, scale),
+                    py + Self::sp(48, scale),
+                    "Lists tracks only - audio loads when you play",
+                    style.muted,
+                    scale,
+                );
+                let labels = if *loading {
+                    ["...", "...", "Cancel"]
+                } else {
+                    ["Paste", "Add", "Cancel"]
+                };
+                let gap = Self::sp(6, scale);
+                for (i, label) in labels.iter().enumerate() {
+                    let bx = px + Self::sp(8, scale) + i as u32 * (btn_w + gap);
+                    style.paint_button(img, bx, btn_y, btn_w, btn_h, false);
+                    style.draw_caption(
+                        img,
+                        bx + Self::sp(8, scale),
+                        btn_y + Self::sp(4, scale),
+                        label,
+                        style.text,
+                        scale,
+                    );
+                }
+            }
+        }
+    }
+
+    /// panel_w, panel_h, px, py, btn_y, btn_h, btn_w
+    fn url_modal_layout(img_w: u32, img_h: u32, scale: u32) -> (u32, u32, u32, u32, u32, u32, u32) {
+        let panel_w = img_w
+            .saturating_sub(Self::sp(24, scale))
+            .min(Self::sp(340, scale));
+        let panel_h = Self::sp(96, scale);
+        let px = img_w.saturating_sub(panel_w) / 2;
+        let py = img_h.saturating_sub(panel_h) / 2;
+        let btn_h = Self::sp(18, scale);
+        let btn_y = py + panel_h.saturating_sub(btn_h + Self::sp(8, scale));
+        let gap = Self::sp(6, scale);
+        let btn_w = (panel_w.saturating_sub(Self::sp(16, scale) + 2 * gap)) / 3;
+        (panel_w, panel_h, px, py, btn_y, btn_h, btn_w)
+    }
+
+    fn hit_url_modal(&self, x: i32, y: i32, scale: u32) -> UrlModalHit {
+        let (iw, ih) = self
+            .windows
+            .iter()
+            .find(|(_, ws)| ws.kind == WinKind::Playlist)
+            .map(|(w, _)| {
+                let s = w.inner_size();
+                (s.width, s.height)
+            })
+            .unwrap_or((400, 300));
+        let (panel_w, panel_h, px, py, btn_y, btn_h, btn_w) =
+            Self::url_modal_layout(iw, ih, scale);
+        let gap = Self::sp(6, scale);
+        if x < px as i32
+            || y < py as i32
+            || x >= (px + panel_w) as i32
+            || y >= (py + panel_h) as i32
+        {
+            return UrlModalHit::Outside;
+        }
+        if y >= btn_y as i32 && y < (btn_y + btn_h) as i32 {
+            for i in 0..3 {
+                let bx = px + Self::sp(8, scale) + i as u32 * (btn_w + gap);
+                if x >= bx as i32 && x < (bx + btn_w) as i32 {
+                    return match i {
+                        0 => UrlModalHit::Paste,
+                        1 => UrlModalHit::Add,
+                        _ => UrlModalHit::Cancel,
+                    };
+                }
+            }
+        }
+        UrlModalHit::Panel
+    }
+
+    fn hit_context_menu(
+        &self,
+        x: i32,
+        y: i32,
+        menu_x: i32,
+        menu_y: i32,
+        scale: u32,
+    ) -> Option<ContextAction> {
+        let (item_h, menu_w, pad) = Self::context_menu_metrics(scale);
+        let menu_h = item_h * CONTEXT_ACTIONS.len() as u32 + pad * 2;
+        // Match paint: clamp menu origin into the playlist surface.
+        let (iw, ih) = self
+            .windows
+            .iter()
+            .find(|(_, ws)| ws.kind == WinKind::Playlist)
+            .map(|(w, _)| {
+                let s = w.inner_size();
+                (s.width, s.height)
+            })
+            .unwrap_or((400, 300));
+        let mx = (menu_x.max(0) as u32).min(iw.saturating_sub(menu_w)) as i32;
+        let my = (menu_y.max(0) as u32).min(ih.saturating_sub(menu_h)) as i32;
+        if x < mx || y < my || x >= mx + menu_w as i32 || y >= my + menu_h as i32 {
+            return None;
+        }
+        let rel = (y - my - pad as i32) / item_h as i32;
+        if rel < 0 || rel as usize >= CONTEXT_ACTIONS.len() {
+            return None;
+        }
+        Some(CONTEXT_ACTIONS[rel as usize])
+    }
+
+    fn hit_add_modal(&self, x: i32, y: i32, scale: u32) -> Option<usize> {
+        // Returns Some(playlist_index) or Some(usize::MAX) for "new"
+        let PlaylistOverlay::AddToPlaylist { .. } = self.playlist_overlay else {
+            return None;
+        };
+        let names = self.state.library.read().names();
+        let row_h = Self::sp(18, scale);
+        let panel_w = Self::sp(200, scale);
+        let rows = names.len() as u32 + 2;
+        let panel_h = row_h * rows + Self::sp(16, scale);
+        let (iw, ih) = self
+            .windows
+            .iter()
+            .find(|(_, ws)| ws.kind == WinKind::Playlist)
+            .and_then(|(w, _)| {
+                let sz = w.inner_size();
+                Some((sz.width, sz.height))
+            })
+            .unwrap_or((Self::sp(292, scale), Self::sp(256, scale)));
+        let px = iw.saturating_sub(panel_w) / 2;
+        let py = ih.saturating_sub(panel_h) / 2;
+        if x < px as i32
+            || y < py as i32
+            || x >= (px + panel_w) as i32
+            || y >= (py + panel_h) as i32
+        {
+            return None;
+        }
+        let rel = (y as u32).saturating_sub(py + Self::sp(8, scale)) / row_h;
+        if rel == 0 {
+            return None; // title
+        }
+        let idx = (rel - 1) as usize;
+        if idx < names.len() {
+            Some(idx)
+        } else if idx == names.len() {
+            Some(usize::MAX)
+        } else {
+            None
+        }
+    }
+
+    fn run_context_action(&mut self, track_index: usize, action: ContextAction) {
+        match action {
+            ContextAction::Favorite => {
+                if let Some(fav) = toggle_favorite(&self.state, track_index) {
+                    self.status_message = if fav {
+                        "Added to favorites".into()
+                    } else {
+                        "Removed from favorites".into()
+                    };
+                }
+                self.playlist_overlay = PlaylistOverlay::None;
+                self.mark_playlist_dirty();
+            }
+            ContextAction::AddToPlaylist => {
+                self.playlist_overlay = PlaylistOverlay::AddToPlaylist { track_index };
+                self.mark_playlist_dirty();
+            }
+            ContextAction::Download => {
+                if self.pending_download_rx.is_some() {
+                    self.status_message = "Download already in progress".into();
+                } else {
+                    let rx = self.dialog.request_folder_channel();
+                    self.pending_download_rx = Some((track_index, rx));
+                    self.status_message = "Choose download folder…".into();
+                }
+                self.playlist_overlay = PlaylistOverlay::None;
+                self.mark_playlist_dirty();
+            }
+            ContextAction::Remove => {
+                if remove_playlist_index(&self.state, track_index) {
+                    self.status_message = "Removed from playlist".into();
+                }
+                self.playlist_overlay = PlaylistOverlay::None;
+                self.mark_playlist_dirty();
+            }
+        }
+    }
+
+    /// Returns true if the click was handled by a playlist overlay.
+    fn handle_playlist_overlay_click(&mut self, x: i32, y: i32) -> bool {
+        let scale = self.scale();
+        match self.playlist_overlay.clone() {
+            PlaylistOverlay::None => false,
+            PlaylistOverlay::ContextMenu {
+                track_index,
+                x: mx,
+                y: my,
+            } => {
+                if let Some(action) = self.hit_context_menu(x, y, mx, my, scale) {
+                    self.run_context_action(track_index, action);
+                } else {
+                    self.playlist_overlay = PlaylistOverlay::None;
+                    self.mark_playlist_dirty();
+                }
+                true
+            }
+            PlaylistOverlay::AddToPlaylist { track_index } => {
+                if let Some(choice) = self.hit_add_modal(x, y, scale) {
+                    if choice == usize::MAX {
+                        let (idx, name) = create_named_playlist(&self.state);
+                        if let Err(e) = add_entry_to_named_playlist(&self.state, track_index, idx) {
+                            self.status_message = e;
+                        } else {
+                            self.status_message = format!("Added to {name}");
+                        }
+                    } else if let Err(e) =
+                        add_entry_to_named_playlist(&self.state, track_index, choice)
+                    {
+                        self.status_message = e;
+                    } else {
+                        let name = self
+                            .state
+                            .library
+                            .read()
+                            .names()
+                            .get(choice)
+                            .cloned()
+                            .unwrap_or_else(|| "playlist".into());
+                        self.status_message = format!("Added to {name}");
+                    }
+                    self.playlist_overlay = PlaylistOverlay::None;
+                } else {
+                    self.playlist_overlay = PlaylistOverlay::None;
+                }
+                true
+            }
+            PlaylistOverlay::UrlInput { loading, .. } => {
+                let loading = loading;
+                let hit = self.hit_url_modal(x, y, scale);
+                match hit {
+                    UrlModalHit::Cancel => {
+                        self.pending_url_load_rx = None;
+                        self.pending_clipboard_rx = None;
+                        self.playlist_overlay = PlaylistOverlay::None;
+                        self.status_message = "URL add cancelled".into();
+                        self.dirty_playlist = true;
+                        self.dirty_main = true;
+                    }
+                    // Do not close on outside click — users were losing the dialog.
+                    UrlModalHit::Outside => {}
+                    UrlModalHit::Paste if !loading => self.paste_into_url_input(),
+                    UrlModalHit::Add if !loading => self.submit_url_input(),
+                    UrlModalHit::Panel => {}
+                    _ => {}
+                }
+                true
+            }
+            PlaylistOverlay::NewPlaylistMenu => {
+                let row_h = Self::spi(18, scale);
+                let panel_w = Self::spi(220, scale);
+                let px = Self::spi(8, scale);
+                let py = Self::spi(44, scale);
+                let panel_h = row_h * 2 + Self::spi(14, scale);
+                if x < px || y < py || x >= px + panel_w || y >= py + panel_h {
+                    self.playlist_overlay = PlaylistOverlay::None;
+                    self.mark_playlist_dirty();
+                    return true;
+                }
+                let rel = (y - py - Self::spi(6, scale)) / row_h;
+                if rel == 0 {
+                    let name = self.state.create_playlist();
+                    self.playlist_scroll = 0;
+                    self.status_message = format!("Created {name}");
+                    self.dirty_playlist = true;
+                    self.dirty_main = true;
+                } else if rel == 1 {
+                    let name = self.state.create_playlist_from_current();
+                    self.playlist_scroll = 0;
+                    self.status_message = format!("Saved queue as {name}");
+                    self.dirty_playlist = true;
+                    self.dirty_main = true;
+                }
+                self.playlist_overlay = PlaylistOverlay::None;
+                self.mark_playlist_dirty();
+                true
+            }
+            PlaylistOverlay::PlaylistPicker => {
+                let names = self.state.library.read().names();
+                let row_h = Self::spi(16, scale);
+                let panel_w = Self::spi(240, scale);
+                let px = Self::spi(8, scale);
+                let py = Self::spi(44, scale);
+                let extra = 2;
+                let panel_h =
+                    row_h * (names.len().max(1) as i32 + extra) + Self::spi(18, scale);
+                if x < px || y < py || x >= px + panel_w || y >= py + panel_h {
+                    self.playlist_overlay = PlaylistOverlay::None;
+                    self.mark_playlist_dirty();
+                    return true;
+                }
+                let rel = (y - py - Self::spi(6, scale)) / row_h;
+                if rel >= 0 && (rel as usize) < names.len() {
+                    let idx = rel as usize;
+                    if let Err(e) = self.state.switch_playlist(idx) {
+                        self.status_message = e;
+                    } else {
+                        self.playlist_scroll = 0;
+                        self.status_message =
+                            format!("Playlist: {}", self.state.library.read().active_name());
+                        self.dirty_playlist = true;
+                        self.dirty_main = true;
+                    }
+                } else {
+                    // Action rows sit after the name list (and a small separator gap).
+                    let action0 = names.len().max(1) as i32;
+                    let action_y0 = py + Self::spi(8, scale) + action0 * row_h + Self::spi(4, scale);
+                    if y >= action_y0 && y < action_y0 + row_h {
+                        let name = self.state.create_playlist();
+                        self.playlist_scroll = 0;
+                        self.status_message = format!("Created {name}");
+                        self.dirty_playlist = true;
+                        self.dirty_main = true;
+                    } else if y >= action_y0 + row_h && y < action_y0 + row_h * 2 {
+                        let name = self.state.create_playlist_from_current();
+                        self.playlist_scroll = 0;
+                        self.status_message = format!("Saved queue as {name}");
+                        self.dirty_playlist = true;
+                        self.dirty_main = true;
+                    }
+                }
+                self.playlist_overlay = PlaylistOverlay::None;
+                self.mark_playlist_dirty();
+                true
+            }
+            PlaylistOverlay::ConfirmRemoveSelected { .. } => {
+                // Same centered modal geometry as ConfirmDelete.
+                let (iw, ih) = self
+                    .windows
+                    .iter()
+                    .find(|(_, ws)| ws.kind == WinKind::Playlist)
+                    .map(|(w, _)| {
+                        let sz = w.inner_size();
+                        (sz.width, sz.height)
+                    })
+                    .unwrap_or((400, 300));
+                let panel_w = Self::sp(220, scale);
+                let panel_h = Self::sp(70, scale);
+                let px = iw.saturating_sub(panel_w) / 2;
+                let py = ih.saturating_sub(panel_h) / 2;
+                let bw = Self::sp(70, scale);
+                let by = py + Self::sp(46, scale);
+                let btn_h = Self::sp(16, scale);
+                let del_x0 = px + Self::sp(20, scale);
+                let can_x0 = px + panel_w.saturating_sub(bw + Self::sp(20, scale));
+                if y >= by as i32
+                    && y < (by + btn_h) as i32
+                    && x >= del_x0 as i32
+                    && x < (del_x0 + bw) as i32
+                {
+                    self.remove_selected_tracks();
+                    self.playlist_overlay = PlaylistOverlay::None;
+                    self.mark_playlist_dirty();
+                } else if y >= by as i32
+                    && y < (by + btn_h) as i32
+                    && x >= can_x0 as i32
+                    && x < (can_x0 + bw) as i32
+                {
+                    self.playlist_overlay = PlaylistOverlay::None;
+                    self.mark_playlist_dirty();
+                } else if x < px as i32
+                    || y < py as i32
+                    || x >= (px + panel_w) as i32
+                    || y >= (py + panel_h) as i32
+                {
+                    self.playlist_overlay = PlaylistOverlay::None;
+                    self.mark_playlist_dirty();
+                }
+                true
+            }
+            PlaylistOverlay::ConfirmDelete { index, .. } => {
+                // Approximate button hit via modal center layout used in paint.
+                let (iw, ih) = self
+                    .windows
+                    .iter()
+                    .find(|(_, ws)| ws.kind == WinKind::Playlist)
+                    .map(|(w, _)| {
+                        let sz = w.inner_size();
+                        (sz.width, sz.height)
+                    })
+                    .unwrap_or((400, 300));
+                let panel_w = Self::sp(220, scale);
+                let panel_h = Self::sp(70, scale);
+                let px = iw.saturating_sub(panel_w) / 2;
+                let py = ih.saturating_sub(panel_h) / 2;
+                let bw = Self::sp(70, scale);
+                let by = py + Self::sp(46, scale);
+                let btn_h = Self::sp(16, scale);
+                let del_x0 = px + Self::sp(20, scale);
+                let can_x0 = px + panel_w.saturating_sub(bw + Self::sp(20, scale));
+                if y >= by as i32
+                    && y < (by + btn_h) as i32
+                    && x >= del_x0 as i32
+                    && x < (del_x0 + bw) as i32
+                {
+                    match self.state.delete_playlist(index) {
+                        Ok(()) => {
+                            self.playlist_scroll = 0;
+                            self.status_message = "Playlist deleted".into();
+                            self.dirty_playlist = true;
+                            self.dirty_main = true;
+                        }
+                        Err(e) => self.status_message = e,
+                    }
+                    self.playlist_overlay = PlaylistOverlay::None;
+                    self.mark_playlist_dirty();
+                } else if y >= by as i32
+                    && y < (by + btn_h) as i32
+                    && x >= can_x0 as i32
+                    && x < (can_x0 + bw) as i32
+                {
+                    self.playlist_overlay = PlaylistOverlay::None;
+                    self.mark_playlist_dirty();
+                } else if x < px as i32
+                    || y < py as i32
+                    || x >= (px + panel_w) as i32
+                    || y >= (py + panel_h) as i32
+                {
+                    self.playlist_overlay = PlaylistOverlay::None;
+                    self.mark_playlist_dirty();
+                }
+                true
+            }
+        }
+    }
+
+    fn open_url_dialog(&mut self) {
+        self.playlist_overlay = PlaylistOverlay::UrlInput {
+            buffer: String::new(),
+            loading: false,
+        };
+        self.status_message = "URL dialog: Paste or type, then Add / Enter".into();
+        self.mark_playlist_dirty();
+        self.dirty_playlist = true;
+        self.dirty_main = true;
+        // Focus playlist so keyboard paste/type works.
+        for (window, ws) in &self.windows {
+            if ws.kind == WinKind::Playlist {
+                window.set_visible(true);
+                window.focus_window();
+                window.request_redraw();
+            }
+        }
+    }
+
+    fn paste_into_url_input(&mut self) {
+        if !matches!(
+            self.playlist_overlay,
+            PlaylistOverlay::UrlInput {
+                loading: false,
+                ..
+            }
+        ) {
+            return;
+        }
+        if self.pending_clipboard_rx.is_some() {
+            self.status_message = "Reading clipboard…".into();
+            self.dirty_main = true;
+            return;
+        }
+        // NEVER call arboard on the UI thread — it can freeze the whole app on Windows.
+        self.pending_clipboard_rx = Some(self.dialog.request_clipboard_channel());
+        self.status_message = "Reading clipboard…".into();
+        self.dirty_main = true;
+        self.dirty_playlist = true;
+    }
+
+    fn submit_url_input(&mut self) {
+        if self.pending_url_load_rx.is_some() {
+            return;
+        }
+        let url = match &self.playlist_overlay {
+            PlaylistOverlay::UrlInput {
+                buffer,
+                loading: false,
+            } => buffer.trim().to_string(),
+            PlaylistOverlay::UrlInput { loading: true, .. } => {
+                self.status_message = "Still listing Drive…".into();
+                self.dirty_main = true;
+                return;
+            }
+            _ => return,
+        };
+        if url.is_empty() {
+            self.status_message = "URL is empty — click Paste or type a link".into();
+            self.dirty_main = true;
+            self.dirty_playlist = true;
+            return;
+        }
+        if let PlaylistOverlay::UrlInput { loading, .. } = &mut self.playlist_overlay {
+            *loading = true;
+        }
+        self.status_message = "Listing Drive (not downloading audio)…".into();
+        self.dirty_main = true;
+        self.dirty_playlist = true;
+        self.pending_url_load_rx = Some(spawn_resolve_drive_url(url));
+    }
+
+    fn handle_url_input_key(&mut self, key: &Key, key_state: ElementState) -> bool {
+        if !matches!(self.playlist_overlay, PlaylistOverlay::UrlInput { .. }) {
+            return false;
+        }
+        if key_state != ElementState::Pressed {
+            return true;
+        }
+        let loading = matches!(
+            self.playlist_overlay,
+            PlaylistOverlay::UrlInput { loading: true, .. }
+        );
+
+        if self.modifiers.control_key() {
+            if matches!(key, Key::Character(c) if c.as_str().eq_ignore_ascii_case("v")) {
+                if !loading {
+                    self.paste_into_url_input();
+                }
+                return true;
+            }
+        }
+
+        if loading {
+            if matches!(key, Key::Named(NamedKey::Escape)) {
+                self.pending_url_load_rx = None;
+                self.pending_clipboard_rx = None;
+                self.playlist_overlay = PlaylistOverlay::None;
+                self.status_message = "URL add cancelled".into();
+                self.dirty_playlist = true;
+                self.dirty_main = true;
+            }
+            return true;
+        }
+
+        let PlaylistOverlay::UrlInput { buffer, .. } = &mut self.playlist_overlay else {
+            return false;
+        };
+
+        match key {
+            Key::Named(NamedKey::Escape) => {
+                self.pending_clipboard_rx = None;
+                self.playlist_overlay = PlaylistOverlay::None;
+                self.status_message = "URL add cancelled".into();
+                self.dirty_playlist = true;
+                self.dirty_main = true;
+            }
+            Key::Named(NamedKey::Enter) => {
+                self.submit_url_input();
+            }
+            Key::Named(NamedKey::Backspace) => {
+                buffer.pop();
+                self.dirty_playlist = true;
+            }
+            Key::Character(c) => {
+                if !self.modifiers.control_key() && !self.modifiers.alt_key() {
+                    for ch in c.chars() {
+                        if !ch.is_control() {
+                            buffer.push(ch);
+                        }
+                    }
+                    self.dirty_playlist = true;
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn softbuffer_bg_pixel() -> u32 {
+        softbuffer_bg_pixel()
+    }
+
+    fn render_window(&mut self, window_id: WindowId, kind: WinKind) {
+        let frame_no = {
+            let count = self.render_frame_counts.entry(window_id).or_insert(0);
+            *count += 1;
+            *count
+        };
+        let detailed = frame_no <= 3 || frame_no % 300 == 0;
+
+        let size = self
+            .surfaces
+            .get(&window_id)
+            .map(|ws| ws.window.inner_size())
+            .unwrap_or(PhysicalSize::new(275, 116));
+
+        if size.width == 0 || size.height == 0 {
+            tracing::warn!(
+                target: "rustamp_ui",
+                window = Self::win_kind_name(kind),
+                window_id = ?window_id,
+                frame = frame_no,
+                "render skipped: zero inner size"
+            );
+            return;
+        }
+
+        let mut img = self.paint_window(kind, size, detailed);
+        // Tooltip: si el cursor está sobre un control de ESTA ventana.
+        if let Some((hover_kind, button)) = self.hover_tooltip {
+            if hover_kind == kind {
+                let text = rustamp_skin::tooltip_for(button);
+                if !text.is_empty() {
+                    let scale = self.scale();
+                    // Posición del cursor dentro de la ventana (px físicos).
+                    let pos = self.cursor;
+                    let x = pos.x.max(0.0) as u32;
+                    let y = pos.y.max(0.0) as u32;
+                    self.theme.paint_tooltip(&mut img, text, x, y, scale);
+                }
+            }
+        }
+        let pixels = rgba_to_softbuffer_pixels(&img);
+        let pixel_stats = softbuffer_stats(&pixels);
+
+        let Some(ws) = self.surfaces.get_mut(&window_id) else {
+            tracing::error!(
+                target: "rustamp_ui",
+                window = Self::win_kind_name(kind),
+                window_id = ?window_id,
+                "render failed: no surface entry for window"
+            );
+            return;
+        };
+
+        let scale = ws.window.scale_factor();
+        if detailed {
+            tracing::info!(
+                target: "rustamp_ui",
+                window = Self::win_kind_name(kind),
+                window_id = ?window_id,
+                frame = frame_no,
+                inner = ?size,
+                scale_factor = scale,
+                img = ?rgba_stats(&img),
+                pixels = ?pixel_stats,
+                "render frame"
+            );
+        }
+
+        if !Self::resize_surface(&mut ws.surface, size, "render_window") {
+            return;
+        }
+
+        let mut frame = match ws.surface.buffer_mut() {
+            Ok(f) => f,
+            Err(err) => {
+                tracing::error!(
+                    target: "rustamp_ui",
+                    window = Self::win_kind_name(kind),
+                    window_id = ?window_id,
+                    frame = frame_no,
+                    error = %err,
+                    "buffer_mut failed"
+                );
+                return;
+            }
+        };
+
+        let frame_len = frame.len();
+        if pixels.len() != frame_len {
+            tracing::warn!(
+                target: "rustamp_ui",
+                window = Self::win_kind_name(kind),
+                frame = frame_no,
+                frame_len,
+                pixel_len = pixels.len(),
+                "pixel buffer length mismatch"
+            );
+        }
+
+        let bg = Self::softbuffer_bg_pixel();
+        for pixel in frame.iter_mut() {
+            *pixel = bg;
+        }
+        let copy_len = frame_len.min(pixels.len());
+        frame[..copy_len].copy_from_slice(&pixels[..copy_len]);
+
+        if detailed {
+            let post_stats = softbuffer_stats(&frame[..copy_len]);
+            tracing::debug!(
+                target: "rustamp_ui",
+                window = Self::win_kind_name(kind),
+                frame = frame_no,
+                copied = copy_len,
+                post_stats = ?post_stats,
+                "frame buffer filled"
+            );
+        }
+
+        if pixel_stats.near_white * 100 / pixel_stats.total.max(1) > 90 {
+            tracing::warn!(
+                target: "rustamp_ui",
+                window = Self::win_kind_name(kind),
+                frame = frame_no,
+                white_pct = pixel_stats.near_white * 100 / pixel_stats.total.max(1),
+                theme = self.theme.id().as_str(),
+                "render output is mostly white — check theme paint path"
+            );
+        }
+
+        match frame.present() {
+            Ok(()) => {
+                tracing::trace!(
+                    target: "rustamp_ui",
+                    window = Self::win_kind_name(kind),
+                    frame = frame_no,
+                    "present ok"
+                );
+            }
+            Err(err) => {
+                tracing::error!(
+                    target: "rustamp_ui",
+                    window = Self::win_kind_name(kind),
+                    window_id = ?window_id,
+                    frame = frame_no,
+                    error = %err,
+                    "present failed"
+                );
+            }
+        }
+    }
+
+    fn max_playlist_scroll(&self) -> usize {
+        let favorites = *self.state.favorites_filter.read();
+        let len = self.state.playlist.read().visible_indices(favorites).len();
+        len.saturating_sub(self.playlist_visible_count())
+    }
+
+    fn scroll_playlist(&mut self, delta: i32) {
+        let max = self.max_playlist_scroll();
+        let before = self.playlist_scroll;
+        if delta < 0 {
+            self.playlist_scroll = self.playlist_scroll.saturating_sub((-delta) as usize);
+        } else {
+            self.playlist_scroll = (self.playlist_scroll + delta as usize).min(max);
+        }
+        if self.playlist_scroll != before {
+            self.dirty_playlist = true;
+        }
+    }
+
+    fn ensure_playlist_visible(&mut self, index: usize) {
+        let favorites = *self.state.favorites_filter.read();
+        let indices = self.state.playlist.read().visible_indices(favorites);
+        let Some(pos) = indices.iter().position(|&i| i == index) else {
+            return;
+        };
+        let visible = self.playlist_visible_count();
+        if pos < self.playlist_scroll {
+            self.playlist_scroll = pos;
+        } else if pos >= self.playlist_scroll + visible {
+            self.playlist_scroll = pos + 1 - visible;
+        }
+    }
+
+    fn apply_slider_at(&mut self, drag: SliderDrag, x: i32, y: i32) {
+        let scale = self.scale();
+        match drag {
+            SliderDrag::Volume => {
+                let vol = self.theme.volume_from_x(x, scale);
+                self.state.config.write().volume = vol;
+                self.audio.send(PlayerCommand::SetVolume(vol));
+                self.dirty_main = true;
+            }
+            SliderDrag::Balance => {
+                let bal = self.theme.balance_from_x(x, scale);
+                self.state.config.write().balance = bal;
+                self.audio.send(PlayerCommand::SetBalance(bal));
+                self.dirty_main = true;
+            }
+            SliderDrag::Seek => {
+                let ratio = self.theme.seek_ratio_from_x(x, scale);
+                let dur = *self.state.duration_ms.read();
+                let ms = (dur as f64 * ratio) as i64;
+                self.audio.send(PlayerCommand::SeekMs(ms));
+                self.dirty_main = true;
+            }
+            SliderDrag::EqBand(index) => {
+                let db = self.theme.eq_db_from_y(y, scale);
+                self.state.equalizer.write().set_band_db(index, db);
+                self.dirty_eq = true;
+            }
+            SliderDrag::EqPreamp => {
+                let db = self.theme.eq_db_from_y(y, scale);
+                self.state.equalizer.write().preamp_db = db.clamp(-12.0, 12.0);
+                self.dirty_eq = true;
+            }
+            SliderDrag::UiScale => {
+                let new_percent =
+                    AppConfig::clamp_ui_scale_percent(self.theme.ui_scale_from_x(x, scale));
+                let changed = {
+                    let mut cfg = self.state.config.write();
+                    if cfg.ui_scale_percent != new_percent {
+                        cfg.ui_scale_percent = new_percent;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    // Clear custom playlist size so scale change applies cleanly.
+                    self.playlist_custom_size = None;
+                    self.persist_config();
+                    self.resize_all_windows();
+                    self.mark_all_dirty();
+                }
+            }
+        }
+    }
+
+    fn open_audio_files(&mut self) {
+        if self.pending_files_rx.is_some() {
+            dev_trace!(target: "rustamp_ui", "file dialog already open");
+            return;
+        }
+        self.pending_files_rx = Some(self.dialog.request_files_channel());
+        dev_trace!(target: "rustamp_ui", "requested file picker on dialog thread");
+    }
+
+    fn open_audio_folder(&mut self) {
+        if self.pending_folder_rx.is_some() {
+            dev_trace!(target: "rustamp_ui", "folder dialog already open");
+            return;
+        }
+        self.pending_folder_rx = Some(self.dialog.request_folder_channel());
+        dev_trace!(target: "rustamp_ui", "requested folder picker on dialog thread");
+    }
+
+    /// Append dropped files (or a folder scan result) to the playlist.
+    /// Unlike `load_paths`, never triggers autoplay or rewinds the current track.
+    fn add_dropped_paths(&mut self, paths: Vec<PathBuf>) -> usize {
+        if paths.is_empty() {
+            return 0;
+        }
+        let n = paths.len();
+        let locations: Vec<rustamp_core::media_location::MediaLocation> = paths
+            .into_iter()
+            .map(rustamp_core::media_location::MediaLocation::from)
+            .collect();
+        self.audio.send(PlayerCommand::LoadPlaylist(locations));
+        self.state.persist_library();
+        self.status_message = format!("Added {n} track(s)");
+        self.dirty_playlist = true;
+        self.dirty_main = true;
+        tracing::info!(target: "rustamp_ui", tracks = n, "added dropped paths to playlist");
+        n
+    }
+
+    fn poll_file_dialogs(&mut self) {
+        if let Some(rx) = self.pending_files_rx.as_ref() {
+            if let Ok(paths) = rx.try_recv() {
+                self.pending_files_rx = None;
+                if let Some(paths) = paths {
+                    let n = load_paths(&self.state, &self.audio, paths, true);
+                    self.state.persist_library();
+                    self.status_message = format!("Loaded {n} track(s)");
+                    self.playlist_scroll = 0;
+                    self.dirty_playlist = true;
+                    self.dirty_main = true;
+                    tracing::info!(target: "rustamp_ui", tracks = n, "loaded files from dialog");
+                }
+            }
+        }
+        if let Some(rx) = self.pending_folder_rx.as_ref() {
+            if let Ok(folder) = rx.try_recv() {
+                self.pending_folder_rx = None;
+                if let Some(folder) = folder {
+                    self.status_message = "Scanning folder…".into();
+                    self.pending_folder_scan_rx = Some(spawn_scan_audio_dir(folder));
+                    self.dirty_main = true;
+                }
+            }
+        }
+        if let Some(rx) = self.pending_folder_scan_rx.as_ref() {
+            if let Ok(paths) = rx.try_recv() {
+                self.pending_folder_scan_rx = None;
+                let n = load_paths(&self.state, &self.audio, paths, true);
+                self.state.persist_library();
+                self.status_message = if n > 0 {
+                    format!("Loaded {n} track(s) from folder")
+                } else {
+                    "No audio files found in folder".into()
+                };
+                tracing::info!(target: "rustamp_ui", tracks = n, "loaded folder scan result");
+                self.playlist_scroll = 0;
+                self.dirty_playlist = true;
+                self.dirty_main = true;
+            }
+        }
+        if let Some(rx) = self.pending_drop_scan_rx.as_ref() {
+            if let Ok(paths) = rx.try_recv() {
+                self.pending_drop_scan_rx = None;
+                let n = self.add_dropped_paths(paths);
+                self.status_message = if n > 0 {
+                    format!("Added {n} track(s) from dropped folder")
+                } else {
+                    "No audio files found in dropped folder".into()
+                };
+            }
+        }
+        if let Some((track_index, rx)) = self.pending_download_rx.as_ref() {
+            if let Ok(folder) = rx.try_recv() {
+                let track_index = *track_index;
+                self.pending_download_rx = None;
+                if let Some(folder) = folder {
+                    let entry = self
+                        .state
+                        .playlist
+                        .read()
+                        .entries()
+                        .get(track_index)
+                        .cloned();
+                    match entry {
+                        Some(entry) => {
+                            self.status_message = "Downloading…".into();
+                            self.pending_download_result_rx =
+                                Some(spawn_download_entry(entry, folder));
+                            self.dirty_main = true;
+                        }
+                        None => {
+                            self.status_message = "Track no longer in playlist".into();
+                        }
+                    }
+                } else {
+                    self.status_message = "Download cancelled".into();
+                }
+            }
+        }
+        if let Some(rx) = self.pending_download_result_rx.as_ref() {
+            if let Ok(result) = rx.try_recv() {
+                self.pending_download_result_rx = None;
+                match result {
+                    Ok(dest) => {
+                        self.status_message = format!("Downloaded to {}", dest.display());
+                        tracing::info!(
+                            target: "rustamp_ui",
+                            path = %dest.display(),
+                            "downloaded track"
+                        );
+                    }
+                    Err(e) => {
+                        self.status_message = format!("Download failed: {e}");
+                    }
+                }
+                self.dirty_main = true;
+            }
+        }
+        if let Some(rx) = self.pending_clipboard_rx.as_ref() {
+            if let Ok(text) = rx.try_recv() {
+                self.pending_clipboard_rx = None;
+                if let Some(text) = text {
+                    if let PlaylistOverlay::UrlInput {
+                        buffer,
+                        loading: false,
+                    } = &mut self.playlist_overlay
+                    {
+                        *buffer = text;
+                        self.status_message = "URL pasted — click Add".into();
+                    }
+                } else {
+                    self.status_message = "Clipboard empty or unreadable".into();
+                }
+                self.dirty_playlist = true;
+                self.dirty_main = true;
+            }
+        }
+        if let Some(rx) = self.pending_url_load_rx.as_ref() {
+            if let Ok(result) = rx.try_recv() {
+                self.pending_url_load_rx = None;
+                match result {
+                    Ok(entries) => {
+                        // Append metadata only; first track plays async on audio thread.
+                        let n = apply_remote_entries(
+                            &self.state,
+                            &self.audio,
+                            entries,
+                            true,
+                            false,
+                        );
+                        self.state.persist_library();
+                        self.playlist_overlay = PlaylistOverlay::None;
+                        self.playlist_scroll = 0;
+                        self.dirty_playlist = true;
+                        self.dirty_main = true;
+                        self.status_message =
+                            format!("Added {n} track(s). Audio downloads when playing.");
+                        tracing::info!(
+                            target: "rustamp_ui",
+                            tracks = n,
+                            "drive list applied from background resolve"
+                        );
+                    }
+                    Err(e) => {
+                        if let PlaylistOverlay::UrlInput { loading, .. } =
+                            &mut self.playlist_overlay
+                        {
+                            *loading = false;
+                        }
+                        self.status_message = format!("URL load failed: {e}");
+                        self.dirty_playlist = true;
+                        self.dirty_main = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn resize_all_windows(&self) {
+        let scale = self.scale().max(1);
+        for (window, ws) in &self.windows {
+            let size = self.window_size(ws.kind);
+            if ws.kind == WinKind::Playlist {
+                window.set_min_inner_size(Some(LogicalSize::new(
+                    MIN_PL_W.saturating_mul(scale) / 100,
+                    MIN_PL_H.saturating_mul(scale) / 100,
+                )));
+            }
+            // Keep the main window collapsed while shaded (title bar + transport row).
+            let (w, h) = if ws.kind == WinKind::Main && ws.windowshade {
+                (size.width, (TITLE_BAR_H + SHADED_TRANSPORT_H).saturating_mul(scale) / 100)
+            } else {
+                (size.width, size.height)
+            };
+            let _ = window.request_inner_size(LogicalSize::new(w, h));
+        }
+    }
+
+    fn dev_status_json(&self) -> serde_json::Value {
+        let pl = self.state.playlist.read();
+        let cfg = self.state.config.read();
+        let eq = self.state.equalizer.read();
+        serde_json::json!({
+            "playback": format!("{:?}", self.playback_state),
+            "tracks": pl.len(),
+            "current_index": pl.current_index(),
+            "title": self.track_title,
+            "status_message": self.status_message,
+            "ui_scale": self.scale(),
+            "ui_scale_percent": self.ui_scale_percent(),
+            "volume": cfg.volume,
+            "balance": cfg.balance,
+            "position_ms": *self.state.position_ms.read(),
+            "duration_ms": *self.state.duration_ms.read(),
+            "shuffle": pl.shuffle(),
+            "repeat": format!("{:?}", *self.state.repeat.read()),
+            "playlist_scroll": self.playlist_scroll,
+            "selected_tracks": pl.selected_indices(),
+            "eq_enabled": eq.enabled,
+            "eq_preamp_db": eq.preamp_db,
+            "eq_bands_db": eq.bands_db,
+        })
+    }
+
+    fn execute_dev_command(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        cmd: DevCommand,
+    ) -> DevResponse {
+        dev_trace!(target: "rustamp_ui", ?cmd, "execute dev command");
+        match cmd {
+            DevCommand::Ping => DevResponse::ok("pong"),
+            DevCommand::Status => DevResponse::ok_data("status", self.dev_status_json()),
+            DevCommand::LoadFile { path } => {
+                if !path.exists() {
+                    return DevResponse::err(format!("path not found: {}", path.display()));
+                }
+                let n = load_paths(&self.state, &self.audio, vec![path.clone()], true);
+                self.status_message = format!("Loaded {n} track(s)");
+                self.playlist_scroll = 0;
+                DevResponse::ok_data(
+                    "loaded file",
+                    serde_json::json!({ "path": path, "tracks": n }),
+                )
+            }
+            DevCommand::LoadFiles { paths } => {
+                let n = load_paths(&self.state, &self.audio, paths, true);
+                self.status_message = format!("Loaded {n} track(s)");
+                self.playlist_scroll = 0;
+                DevResponse::ok_data("loaded files", serde_json::json!({ "tracks": n }))
+            }
+            DevCommand::LoadFolder { path } => {
+                // Handled asynchronously in poll_dev_commands — should not reach here.
+                DevResponse::err(format!("internal: sync LoadFolder for {}", path.display()))
+            }
+            DevCommand::LoadUrl { url } => {
+                DevResponse::err(format!("internal: sync LoadUrl for {url}"))
+            }
+            DevCommand::Play => {
+                self.audio.send(PlayerCommand::Play);
+                DevResponse::ok("play")
+            }
+            DevCommand::Pause => {
+                self.audio.send(PlayerCommand::Pause);
+                DevResponse::ok("pause")
+            }
+            DevCommand::Stop => {
+                self.audio.send(PlayerCommand::Stop);
+                DevResponse::ok("stop")
+            }
+            DevCommand::Next => {
+                self.audio.send(PlayerCommand::Next);
+                DevResponse::ok("next")
+            }
+            DevCommand::Previous => {
+                self.audio.send(PlayerCommand::Previous);
+                DevResponse::ok("previous")
+            }
+            DevCommand::PlayIndex { index } => {
+                if play_playlist_index(&self.state, &self.audio, index) {
+                    self.status_message = format!("Playing track {}", index + 1);
+                    self.ensure_playlist_visible(index);
+                    DevResponse::ok(format!("playing index {index}"))
+                } else {
+                    DevResponse::err(format!("invalid playlist index: {index}"))
+                }
+            }
+            DevCommand::SetVolume { volume } => {
+                self.state.config.write().volume = volume;
+                self.audio.send(PlayerCommand::SetVolume(volume));
+                DevResponse::ok_data("volume set", serde_json::json!({ "volume": volume }))
+            }
+            DevCommand::SetBalance { balance } => {
+                self.state.config.write().balance = balance;
+                self.audio.send(PlayerCommand::SetBalance(balance));
+                DevResponse::ok_data("balance set", serde_json::json!({ "balance": balance }))
+            }
+            DevCommand::Seek { ms } => {
+                self.audio.send(PlayerCommand::SeekMs(ms as i64));
+                DevResponse::ok_data("seek", serde_json::json!({ "ms": ms }))
+            }
+            DevCommand::SeekRelative { delta_ms } => {
+                self.audio.send(PlayerCommand::SeekRelativeMs(delta_ms));
+                DevResponse::ok_data("seek relative", serde_json::json!({ "delta_ms": delta_ms }))
+            }
+            DevCommand::SetEqBand { index, db } => {
+                if index >= 10 {
+                    return DevResponse::err(format!("eq band index out of range: {index}"));
+                }
+                self.state.equalizer.write().set_band_db(index, db);
+                DevResponse::ok_data(
+                    "eq band set",
+                    serde_json::json!({ "index": index, "db": db }),
+                )
+            }
+            DevCommand::SetEqPreamp { db } => {
+                self.state.equalizer.write().preamp_db = db.clamp(-12.0, 12.0);
+                DevResponse::ok_data("eq preamp set", serde_json::json!({ "db": db }))
+            }
+            DevCommand::SetEqEnabled { enabled } => {
+                self.state.equalizer.write().enabled = enabled;
+                self.state.config.write().eq_enabled = enabled;
+                self.audio.send(PlayerCommand::SetEqEnabled(enabled));
+                DevResponse::ok_data("eq enabled", serde_json::json!({ "enabled": enabled }))
+            }
+            DevCommand::ToggleShuffle => {
+                let shuffle = self.state.toggle_shuffle();
+                self.audio.send(PlayerCommand::SetShuffle(shuffle));
+                DevResponse::ok_data("shuffle toggled", serde_json::json!({ "shuffle": shuffle }))
+            }
+            DevCommand::CycleRepeat => {
+                let mode = self.state.cycle_repeat();
+                self.audio.send(PlayerCommand::SetRepeat(mode));
+                DevResponse::ok_data("repeat cycled", serde_json::json!({ "repeat": format!("{mode:?}") }))
+            }
+            DevCommand::SetPlaylistScroll { offset } => {
+                self.playlist_scroll = offset.min(self.max_playlist_scroll());
+                DevResponse::ok_data(
+                    "playlist scroll",
+                    serde_json::json!({ "offset": self.playlist_scroll }),
+                )
+            }
+            DevCommand::ToggleWindow { kind } => {
+                let Some(parsed) = Self::parse_win_kind(&kind) else {
+                    return DevResponse::err(format!(
+                        "unknown window kind: {kind} (main|playlist|eq|settings|tools|speed|analysis|reverse)"
+                    ));
+                };
+                self.toggle_window(parsed, event_loop);
+                DevResponse::ok(format!("toggled {}", Self::win_kind_name(parsed)))
+            }
+            DevCommand::ToggleWindowshade => {
+                self.toggle_windowshade();
+                DevResponse::ok("toggled windowshade")
+            }
+            DevCommand::Windows => {
+                let windows: Vec<_> = self
+                    .windows
+                    .iter()
+                    .map(|(window, ws)| {
+                        let size = window.inner_size();
+                        serde_json::json!({
+                            "kind": Self::win_kind_name(ws.kind),
+                            "visible": ws.visible,
+                            "windowshade": ws.windowshade,
+                            "inner_width": size.width,
+                            "inner_height": size.height,
+                        })
+                    })
+                    .collect();
+                DevResponse::ok_data("windows", serde_json::json!({ "windows": windows }))
+            }
+            DevCommand::AddPaths { paths } => {
+                let n = self.add_dropped_paths(paths);
+                let total = self.state.playlist.read().len();
+                DevResponse::ok_data(
+                    "added paths",
+                    serde_json::json!({ "added": n, "total_tracks": total }),
+                )
+            }
+            DevCommand::SelectTheme { index } => {
+                if self.select_theme(index) {
+                    let theme = self.state.config.read().theme.clone();
+                    DevResponse::ok_data("theme selected", serde_json::json!({ "theme": theme }))
+                } else {
+                    DevResponse::err(format!("unknown theme index: {index}"))
+                }
+            }
+            DevCommand::SelectTracks { indices } => {
+                {
+                    let mut pl = self.state.playlist.write();
+                    for i in &indices {
+                        pl.toggle_select(*i);
+                    }
+                }
+                self.dirty_playlist = true;
+                self.dirty_main = true;
+                let selected = self.state.playlist.read().selected_indices();
+                DevResponse::ok_data(
+                    "tracks selected",
+                    serde_json::json!({ "selected": selected.len(), "indices": selected }),
+                )
+            }
+            DevCommand::RemoveSelectedTracks => {
+                self.remove_selected_tracks();
+                DevResponse::ok("removed selected tracks")
+            }
+            DevCommand::RescanLibrary => {
+                let (removed, added) = self.rescan_library();
+                DevResponse::ok_data(
+                    "library rescanned",
+                    serde_json::json!({ "removed": removed, "added": added }),
+                )
+            }
+            DevCommand::SetPlaybackRate { rate } => {
+                self.set_playback_rate(rate);
+                DevResponse::ok_data(
+                    "playback rate set",
+                    serde_json::json!({ "rate": self.playback_rate }),
+                )
+            }
+            DevCommand::SetPitchLock { enabled } => {
+                self.pitch_lock = enabled;
+                self.apply_pitch_lock();
+                DevResponse::ok_data("pitch lock set", serde_json::json!({ "pitch_lock": enabled }))
+            }
+            DevCommand::SetReverse { enabled } => {
+                self.reverse_enabled = enabled;
+                self.audio.send(PlayerCommand::SetReverse(enabled));
+                self.dirty_reverse = true;
+                DevResponse::ok_data("reverse set", serde_json::json!({ "reverse": enabled }))
+            }
+            DevCommand::SetNormalizationGainDb { db } => {
+                self.audio.send(PlayerCommand::SetNormalizationGainDb(db));
+                DevResponse::ok_data("normalization gain set", serde_json::json!({ "db": db }))
+            }
+            DevCommand::SetCrossfadeMs { ms } => {
+                self.audio.send(PlayerCommand::SetCrossfadeMs(ms));
+                self.dirty_mix = true;
+                DevResponse::ok_data("crossfade set", serde_json::json!({ "ms": ms }))
+            }
+            DevCommand::RunAnalysis => {
+                self.run_current_track_analysis();
+                DevResponse::ok("analysis started")
+            }
+            DevCommand::ClickWindow { kind, x, y } => {
+                let Some(parsed) = Self::parse_win_kind(&kind) else {
+                    return DevResponse::err(format!(
+                        "unknown window kind: {kind} (main|playlist|eq|settings|tools|speed|analysis|reverse)"
+                    ));
+                };
+                let Some((window, _)) =
+                    self.windows.iter().find(|(_, ws)| ws.kind == parsed && ws.visible)
+                else {
+                    return DevResponse::err(format!("window not open: {}", Self::win_kind_name(parsed)));
+                };
+                let id = window.id();
+                // Mirror the real MouseInput path: playlist overlays consume
+                // clicks before the skin button hit-test runs.
+                if parsed == WinKind::Playlist && self.handle_playlist_overlay_click(x, y) {
+                    return DevResponse::ok("consumed by playlist overlay");
+                }
+                self.handle_mouse_press(event_loop, id, parsed, x, y);
+                DevResponse::ok(format!(
+                    "clicked {} at ({x}, {y})",
+                    Self::win_kind_name(parsed)
+                ))
+            }
+        }
+    }
+
+    fn poll_dev_commands(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(work) = self.pending_dev.take() {
+            match work {
+                PendingDevWork::FolderScan {
+                    path,
+                    rx,
+                    response_tx,
+                } => match rx.try_recv() {
+                    Ok(paths) => {
+                        let n = load_paths(&self.state, &self.audio, paths, true);
+                        self.playlist_scroll = 0;
+                        self.status_message = if n > 0 {
+                            format!("Loaded {n} track(s) from folder")
+                        } else {
+                            "No audio files found in folder".into()
+                        };
+                        self.dirty_playlist = true;
+                        self.dirty_main = true;
+                        let _ = response_tx.send(DevResponse::ok_data(
+                            "loaded folder",
+                            serde_json::json!({ "path": path, "tracks": n }),
+                        ));
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        self.pending_dev = Some(PendingDevWork::FolderScan {
+                            path,
+                            rx,
+                            response_tx,
+                        });
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        let _ = response_tx.send(DevResponse::err("folder scan failed"));
+                    }
+                },
+                PendingDevWork::DropScan {
+                    path,
+                    rx,
+                    response_tx,
+                } => match rx.try_recv() {
+                    Ok(paths) => {
+                        let n = self.add_dropped_paths(paths);
+                        self.playlist_scroll = 0;
+                        let response = if n > 0 {
+                            DevResponse::ok_data(
+                                "added dropped folder",
+                                serde_json::json!({ "path": path, "tracks": n }),
+                            )
+                        } else {
+                            DevResponse::err("no audio files found in dropped folder")
+                        };
+                        let _ = response_tx.send(response);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        self.pending_dev = Some(PendingDevWork::DropScan {
+                            path,
+                            rx,
+                            response_tx,
+                        });
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        let _ = response_tx.send(DevResponse::err("dropped folder scan failed"));
+                    }
+                },
+                PendingDevWork::UrlResolve {
+                    url,
+                    rx,
+                    response_tx,
+                } => match rx.try_recv() {
+                    Ok(result) => {
+                        let response = match result {
+                            Ok(entries) => {
+                                let n = apply_remote_entries(
+                                    &self.state,
+                                    &self.audio,
+                                    entries,
+                                    true,
+                                    true,
+                                );
+                                self.playlist_scroll = 0;
+                                self.status_message = format!("Loaded {n} Drive track(s)");
+                                self.dirty_playlist = true;
+                                self.dirty_main = true;
+                                DevResponse::ok_data(
+                                    "loaded url",
+                                    serde_json::json!({ "url": url, "tracks": n }),
+                                )
+                            }
+                            Err(e) => {
+                                self.status_message = format!("Drive load failed: {e}");
+                                DevResponse::err(e)
+                            }
+                        };
+                        let _ = response_tx.send(response);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        self.pending_dev = Some(PendingDevWork::UrlResolve {
+                            url,
+                            rx,
+                            response_tx,
+                        });
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        let _ = response_tx.send(DevResponse::err("url resolve failed"));
+                    }
+                },
+            }
+        }
+
+        let pending: Vec<DevRequest> = match self.dev_rx.as_ref() {
+            Some(rx) => {
+                let mut reqs = Vec::new();
+                while let Ok(request) = rx.try_recv() {
+                    reqs.push(request);
+                }
+                reqs
+            }
+            None => return,
+        };
+        for DevRequest { cmd, response_tx } in pending {
+            if self.pending_dev.is_some() {
+                let _ = response_tx.send(DevResponse::err(
+                    "another async load is already in progress",
+                ));
+                continue;
+            }
+            match cmd {
+                DevCommand::LoadFolder { path } => {
+                    if !path.is_dir() {
+                        let _ = response_tx.send(DevResponse::err(format!(
+                            "not a directory: {}",
+                            path.display()
+                        )));
+                        continue;
+                    }
+                    let rx = spawn_scan_audio_dir(path.clone());
+                    self.pending_dev = Some(PendingDevWork::FolderScan {
+                        path,
+                        rx,
+                        response_tx,
+                    });
+                    self.status_message = "Scanning folder…".into();
+                }
+                DevCommand::LoadUrl { url } => {
+                    let rx = spawn_resolve_drive_url(url.clone());
+                    self.pending_dev = Some(PendingDevWork::UrlResolve {
+                        url,
+                        rx,
+                        response_tx,
+                    });
+                    self.status_message = "Resolving Drive URL…".into();
+                }
+                DevCommand::AddPaths { paths } if paths.iter().any(|p| p.is_dir()) => {
+                    // Folder drop: scan async, append without autoplay (same as DnD).
+                    if paths.len() != 1 {
+                        let _ = response_tx.send(DevResponse::err(
+                            "folder add expects exactly one path",
+                        ));
+                        continue;
+                    }
+                    let path = paths[0].clone();
+                    let rx = spawn_scan_audio_dir(path.clone());
+                    self.pending_dev = Some(PendingDevWork::DropScan {
+                        path,
+                        rx,
+                        response_tx,
+                    });
+                    self.status_message = "Scanning dropped folder…".into();
+                }
+                other => {
+                    let response = self.execute_dev_command(event_loop, other);
+                    if response_tx.send(response).is_err() {
+                        tracing::warn!(target: "rustamp_ui", "dev API response channel closed");
+                    }
+                }
+            }
+        }
+    }
+
+    fn hit_button(&self, kind: WinKind, x: i32, y: i32) -> SkinButton {
+        let scale = self.scale();
+        let size = match kind {
+            WinKind::Playlist => self.playlist_surface_size(),
+            other => self.window_size(other),
+        };
+        // Prefer live inner size when available.
+        let size = self
+            .windows
+            .iter()
+            .find(|(_, ws)| ws.kind == kind)
+            .map(|(w, _)| w.inner_size())
+            .unwrap_or(size);
+        let mut button = self.theme.hit_test_with_tab(
+            Self::to_window_kind(kind),
+            x,
+            y,
+            scale,
+            self.playlist_scroll,
+            size.width,
+            size.height,
+            self.settings_tab,
+        );
+        // The windowshaded main window adds an icon-only transport row that the
+        // skin knows nothing about: map clicks there to the transport buttons.
+        if matches!(button, SkinButton::None)
+            && kind == WinKind::Main
+            && self
+                .windows
+                .iter()
+                .any(|(_, ws)| ws.kind == WinKind::Main && ws.windowshade)
+        {
+            let s = scale.max(1) as i64;
+            let title_h = (TITLE_BAR_H as i64 * s / 100) as i32;
+            if y >= title_h {
+                for (btn, rx, ry, rw, rh) in Self::shaded_transport_rects(scale, size.width) {
+                    if x >= rx && x < rx + rw && y >= ry && y < ry + rh {
+                        button = btn;
+                        break;
+                    }
+                }
+            }
+        }
+        dev_trace!(
+            target: "rustamp_ui",
+            window = Self::win_kind_name(kind),
+            x,
+            y,
+            scale,
+            ?button,
+            "hit test"
+        );
+        button
+    }
+
+    fn absolute_playlist_index(&self, visible_row: usize) -> Option<usize> {
+        let favorites = *self.state.favorites_filter.read();
+        let indices = self.state.playlist.read().visible_indices(favorites);
+        indices
+            .get(self.playlist_scroll + visible_row)
+            .copied()
+    }
+
+    fn handle_skin_button(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        kind: WinKind,
+        button: SkinButton,
+        x: i32,
+        y: i32,
+    ) {
+        // Any click inside the settings window repaints it (tab highlight,
+        // theme selection, scale slider, …).
+        if kind == WinKind::Settings {
+            self.dirty_settings = true;
+        }
+        match button {
+            SkinButton::TitleDrag => {}
+            SkinButton::Close => match kind {
+                WinKind::Main => self.request_quit(event_loop),
+                _ => self.toggle_window(kind, event_loop),
+            },
+            SkinButton::Play => {
+                if self.playback_state == PlaybackState::Playing {
+                    self.audio.send(PlayerCommand::Pause);
+                } else {
+                    self.audio.send(PlayerCommand::Play);
+                }
+            }
+            SkinButton::Pause => self.audio.send(PlayerCommand::Pause),
+            SkinButton::Stop => self.audio.send(PlayerCommand::Stop),
+            SkinButton::Previous => self.audio.send(PlayerCommand::Previous),
+            SkinButton::Next => self.audio.send(PlayerCommand::Next),
+            SkinButton::Shuffle => {
+                self.dirty_main = true;
+                let shuffle = self.state.toggle_shuffle();
+                self.audio.send(PlayerCommand::SetShuffle(shuffle));
+                self.status_message = if shuffle {
+                    "Aleatorio: activado".into()
+                } else {
+                    "Aleatorio: desactivado".into()
+                };
+            }
+            SkinButton::Repeat => {
+                let mode = self.state.cycle_repeat();
+                self.audio.send(PlayerCommand::SetRepeat(mode));
+                self.dirty_main = true;
+                self.status_message = match mode {
+                    rustamp_core::events::RepeatMode::Off => "Repetir: desactivado".into(),
+                    rustamp_core::events::RepeatMode::All => "Repetir: toda la lista".into(),
+                    rustamp_core::events::RepeatMode::One => "Repetir: una canción".into(),
+                };
+            }
+            SkinButton::Seek => {
+                self.slider_drag = Some(SliderDrag::Seek);
+                self.apply_slider_at(SliderDrag::Seek, x, y);
+            }
+            SkinButton::Volume => {
+                self.slider_drag = Some(SliderDrag::Volume);
+                self.apply_slider_at(SliderDrag::Volume, x, y);
+            }
+            SkinButton::Balance => {
+                self.slider_drag = Some(SliderDrag::Balance);
+                self.apply_slider_at(SliderDrag::Balance, x, y);
+            }
+            SkinButton::EqBand(index) => {
+                self.slider_drag = Some(SliderDrag::EqBand(index));
+                self.apply_slider_at(SliderDrag::EqBand(index), x, y);
+            }
+            SkinButton::EqPreamp => {
+                self.slider_drag = Some(SliderDrag::EqPreamp);
+                self.apply_slider_at(SliderDrag::EqPreamp, x, y);
+            }
+            SkinButton::EqOn => {
+                let enabled = !self.state.equalizer.read().enabled;
+                self.state.equalizer.write().enabled = enabled;
+                self.state.config.write().eq_enabled = enabled;
+                self.audio.send(PlayerCommand::SetEqEnabled(enabled));
+            }
+            SkinButton::PlaylistScrollBar => {
+                let max = self.max_playlist_scroll();
+                if max > 0 {
+                    let h = self.playlist_surface_size().height;
+                    self.playlist_scroll =
+                        self.theme
+                            .playlist_scroll_from_y(y, self.scale(), max, h);
+                }
+            }
+            SkinButton::Windowshade => self.toggle_windowshade(),
+            SkinButton::OpenFiles => self.open_audio_files(),
+            SkinButton::OpenFolder => self.open_audio_folder(),
+            SkinButton::OpenUrl => {
+                // The playlist window may not exist yet (lazy aux windows).
+                self.show_window(WinKind::Playlist, event_loop);
+                self.open_url_dialog();
+            }
+            SkinButton::PlaylistPicker => {
+                self.playlist_overlay = PlaylistOverlay::PlaylistPicker;
+                self.mark_playlist_dirty();
+                self.dirty_playlist = true;
+            }
+            SkinButton::PlaylistNew => {
+                self.playlist_overlay = PlaylistOverlay::NewPlaylistMenu;
+                self.mark_playlist_dirty();
+            }
+            SkinButton::PlaylistDelete => {
+                let selected = self.state.playlist.read().selected_indices();
+                if selected.len() > 1 {
+                    // Multi-selection: remove only the selected tracks.
+                    self.playlist_overlay =
+                        PlaylistOverlay::ConfirmRemoveSelected { count: selected.len() };
+                    self.mark_playlist_dirty();
+                    return;
+                }
+                let lib = self.state.library.read();
+                let index = lib.active_index();
+                let name = lib.active_name().to_string();
+                drop(lib);
+                self.playlist_overlay = PlaylistOverlay::ConfirmDelete { index, name };
+                self.mark_playlist_dirty();
+            }
+            SkinButton::PlaylistRow(vis) => {
+                if let Some(index) = self.absolute_playlist_index(vis) {
+                    self.on_playlist_row_click(index);
+                }
+            }
+            SkinButton::FavoritesFilter => {
+                let on = self.state.toggle_favorites_filter();
+                self.playlist_scroll = 0;
+                self.dirty_playlist = true;
+                self.status_message = if on {
+                    "Showing favorites".into()
+                } else {
+                    "Showing all tracks".into()
+                };
+            }
+            SkinButton::TogglePlaylist => self.toggle_window(WinKind::Playlist, event_loop),
+            SkinButton::ToggleEq => self.toggle_window(WinKind::Eq, event_loop),
+            SkinButton::ToggleTools => self.toggle_window(WinKind::Tools, event_loop),
+            SkinButton::ChooseLibraryFolder => {
+                self.pending_tools_folder_rx = Some(self.dialog.request_folder_channel());
+                self.dirty_tools = true;
+            }
+            SkinButton::LibraryRescan => {
+                self.rescan_library();
+            }
+            SkinButton::SpeedUp => {
+                let next = (self.playback_rate + SPEED_STEP).min(4.0);
+                self.set_playback_rate(next);
+                self.status_message = format!("Velocidad: {next:.2}×");
+            }
+            SkinButton::SpeedDown => {
+                let next = (self.playback_rate - SPEED_STEP).max(0.25);
+                self.set_playback_rate(next);
+                self.status_message = format!("Velocidad: {next:.2}×");
+            }
+            SkinButton::TogglePitchLock => {
+                self.pitch_lock = !self.pitch_lock;
+                self.apply_pitch_lock();
+                self.status_message = if self.pitch_lock {
+                    "Pitch bloqueado (tono constante)".into()
+                } else {
+                    "Pitch libre (el tono sigue a la velocidad)".into()
+                };
+                self.dirty_main = true;
+            }
+            SkinButton::ToggleReversePlayback => {
+                self.reverse_enabled = !self.reverse_enabled;
+                self.audio.send(PlayerCommand::SetReverse(self.reverse_enabled));
+                self.dirty_main = true;
+                self.dirty_reverse = true;
+                self.status_message = if self.reverse_enabled {
+                    "Reproducción hacia atrás activada".into()
+                } else {
+                    "Reproducción hacia atrás desactivada".into()
+                };
+            }
+            SkinButton::LibraryAction(index) => {
+                let action = match index {
+                    0 => Some(LibraryAction::Rename),
+                    1 => Some(LibraryAction::Organize),
+                    2 => Some(LibraryAction::Consolidate),
+                    3 => Some(LibraryAction::Complete),
+                    4 => Some(LibraryAction::Dedupe),
+                    5 => Some(LibraryAction::Deps),
+                    _ => None,
+                };
+                if let Some(action) = action {
+                    self.run_library_action(action);
+                }
+                self.dirty_tools = true;
+            }
+            SkinButton::ToggleSpeed => self.toggle_window(WinKind::Speed, event_loop),
+            SkinButton::ToggleAnalysis => self.toggle_window(WinKind::Analysis, event_loop),
+            SkinButton::ToggleReverse => self.toggle_window(WinKind::Reverse, event_loop),
+            SkinButton::ToggleMixButton => self.toggle_mix_enabled(),
+            SkinButton::SetSpeed(percent) => {
+                let rate = (percent as f64 / 100.0).clamp(0.5, 4.0);
+                self.playback_rate = rate;
+                self.audio.send(PlayerCommand::SetPlaybackRate(rate));
+                self.status_message = format!("Velocidad: {rate:.2}×");
+                self.dirty_speed = true;
+                self.dirty_main = true;
+            }
+            SkinButton::RunAnalysis => {
+                self.run_current_track_analysis();
+            }
+            SkinButton::AnalyzeAllPlaylist => {
+                self.run_playlist_analysis();
+            }
+            SkinButton::SetNormalizeTarget(target) => {
+                self.normalize_target_lufs = target as f64;
+                self.dirty_normalize = true;
+                self.dirty_settings = true;
+                if self.normalize_enabled {
+                    self.apply_normalization_gain();
+                } else {
+                    self.status_message = format!("Normalize target: {target} LUFS");
+                }
+            }
+            SkinButton::NormalizeToggle => self.toggle_normalize_enabled(),
+            SkinButton::SetBpmTarget(target) => {
+                self.bpm_sync_target_bpm = target as f64;
+                self.dirty_bpm_sync = true;
+                self.dirty_settings = true;
+                if self.bpm_sync_enabled {
+                    self.apply_bpm_sync();
+                } else {
+                    self.status_message = format!("BPM sync target: {target} BPM");
+                }
+            }
+            SkinButton::BpmSyncToggle => self.toggle_bpm_sync_enabled(),
+            SkinButton::ReverseToggle => {
+                self.reverse_enabled = !self.reverse_enabled;
+                self.audio.send(PlayerCommand::SetReverse(self.reverse_enabled));
+                self.dirty_reverse = true;
+                self.status_message = if self.reverse_enabled {
+                    "Reproducción hacia atrás activada".into()
+                } else {
+                    "Reproducción hacia atrás desactivada".into()
+                };
+            }
+            SkinButton::SetCrossfade(ms) => {
+                self.audio.send(PlayerCommand::SetCrossfadeMs(ms));
+                self.dirty_mix = true;
+                self.dirty_main = true;
+                self.dirty_settings = true;
+                // Duración 0 = mezcla desactivada.
+                self.mix_enabled = ms > 0;
+                self.status_message = if ms > 0 {
+                    format!("Crossfade: {ms} ms")
+                } else {
+                    "Mix desactivada".into()
+                };
+                self.persist_config();
+            }
+
+            SkinButton::Settings => self.show_window(WinKind::Settings, event_loop),
+            SkinButton::SettingsTab(tab) => {
+                self.settings_tab = tab;
+                self.dirty_settings = true;
+            }
+            SkinButton::SelectTheme(idx) => {
+                self.select_theme(idx);
+            }
+            SkinButton::UiScale => {
+                self.slider_drag = Some(SliderDrag::UiScale);
+                self.apply_slider_at(SliderDrag::UiScale, x, y);
+            }
+            SkinButton::PlaylistScrollUp => self.scroll_playlist(-1),
+            SkinButton::PlaylistScrollDown => self.scroll_playlist(1),
+            SkinButton::ResizeSe | SkinButton::None => {}
+        }
+    }
+
+    /// Switch the active theme: swap the skin, resize windows and force a full
+    /// repaint (a theme change may not alter any window size, so Resized
+    /// events cannot be relied upon). Returns false for an out-of-range index.
+    fn select_theme(&mut self, index: usize) -> bool {
+        let Some(id) = ThemeId::all().get(index).copied() else {
+            return false;
+        };
+        self.state.config.write().theme = id.as_str().to_string();
+        self.theme = create_theme(id);
+        self.playlist_custom_size = None;
+        self.persist_config();
+        self.resize_all_windows();
+        // Reskin every visible window immediately (settings list included).
+        self.mark_all_dirty();
+        self.status_message = format!("Theme: {}", id.display_name());
+        true
+    }
+
+    fn window_rect(&self, kind: WinKind) -> Option<WindowRect> {
+        let (window, ws) = self.windows.iter().find(|(_, ws)| ws.kind == kind)?;
+        if !ws.visible {
+            return None;
+        }
+        let pos = window.outer_position().ok()?;
+        let size = window.outer_size();
+        Some(WindowRect {
+            x: pos.x,
+            y: pos.y,
+            w: size.width,
+            h: size.height,
+        })
+    }
+
+    fn dock_threshold(&self) -> i32 {
+        self.state.config.read().dock_pixels.max(8) as i32
+    }
+
+    /// Collect docked companions (edge-touching, transitive) relative to `primary`.
+    fn docked_group_offsets(&self, primary: WinKind) -> Vec<(WinKind, i32, i32)> {
+        let tol = self.dock_threshold();
+        let Some(origin) = self.window_rect(primary) else {
+            return Vec::new();
+        };
+        let mut group = Vec::new();
+        let mut stack = vec![primary];
+        let mut seen = vec![primary];
+        while let Some(kind) = stack.pop() {
+            let Some(rect) = self.window_rect(kind) else {
+                continue;
+            };
+            for other in [
+                WinKind::Main,
+                WinKind::Eq,
+                WinKind::Playlist,
+                WinKind::Settings,
+                WinKind::Tools,
+                WinKind::Speed,
+                WinKind::Analysis,
+                WinKind::Reverse,
+            ] {
+                if seen.contains(&other) {
+                    continue;
+                }
+                let Some(ore) = self.window_rect(other) else {
+                    continue;
+                };
+                if WindowRect::edges_touch(&rect, &ore, tol) {
+                    seen.push(other);
+                    stack.push(other);
+                    if other != primary {
+                        group.push((other, ore.x - origin.x, ore.y - origin.y));
+                    }
+                }
+            }
+        }
+        group
+    }
+
+    fn apply_window_move_with_snap(
+        &mut self,
+        kind: WinKind,
+        proposed: PhysicalPosition<i32>,
+        // When true (mouse-up), allow re-docking against any other window.
+        allow_redock: bool,
+    ) -> PhysicalPosition<i32> {
+        let Some(size) = self
+            .windows
+            .iter()
+            .find(|(_, ws)| ws.kind == kind)
+            .map(|(w, _)| w.outer_size())
+        else {
+            return proposed;
+        };
+
+        let exclude: Vec<WinKind> = if allow_redock {
+            vec![kind]
+        } else if let Some(drag) = self.window_drag.as_ref() {
+            drag.snap_exclude.clone()
+        } else {
+            vec![kind]
+        };
+
+        let anchors: Vec<WindowRect> = [WinKind::Main, WinKind::Eq, WinKind::Playlist, WinKind::Tools, WinKind::Speed, WinKind::Analysis, WinKind::Reverse]
+            .into_iter()
+            .filter(|k| !exclude.contains(k))
+            .filter_map(|k| self.window_rect(k))
+            .collect();
+        let snapped = dock_position(
+            proposed,
+            (size.width, size.height),
+            &anchors,
+            self.dock_threshold(),
+        );
+
+        if let Some((window, _)) = self.windows.iter().find(|(_, ws)| ws.kind == kind) {
+            let _ = window.set_outer_position(snapped);
+        }
+        if kind == WinKind::Main {
+            self.main_pos = snapped;
+        }
+
+        // Move docked companions with the primary (Main group drag).
+        if let Some(drag) = self.window_drag.as_ref() {
+            if drag.kind == kind {
+                let companions = drag.group.clone();
+                for (ckind, ox, oy) in companions {
+                    if let Some((window, _)) =
+                        self.windows.iter().find(|(_, ws)| ws.kind == ckind)
+                    {
+                        let _ = window.set_outer_position(PhysicalPosition::new(
+                            snapped.x + ox,
+                            snapped.y + oy,
+                        ));
+                    }
+                }
+            }
+        }
+
+        if let Some(drag) = self.window_drag.as_mut() {
+            if drag.kind == kind {
+                drag.last_pos = snapped;
+            }
+        }
+        snapped
+    }
+
+    fn handle_mouse_press(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        kind: WinKind,
+        x: i32,
+        y: i32,
+    ) {
+        let button = self.hit_button(kind, x, y);
+        if button == SkinButton::TitleDrag {
+            let last_pos = self
+                .windows
+                .iter()
+                .find(|(w, _)| w.id() == window_id)
+                .and_then(|(w, _)| w.outer_position().ok())
+                .unwrap_or(self.main_pos);
+            let cluster = self.docked_group_offsets(kind);
+            // While dragging, never magnetically snap to the windows we started docked to —
+            // that was freezing the cluster in place.
+            let mut snap_exclude = vec![kind];
+            snap_exclude.extend(cluster.iter().map(|(k, _, _)| *k));
+            // Only the main player pulls the whole docked group; EQ/Playlist can be
+            // dragged away alone to undock.
+            let group = if kind == WinKind::Main {
+                cluster
+            } else {
+                Vec::new()
+            };
+            self.window_drag = Some(WindowDrag {
+                kind,
+                last_pos,
+                group,
+                snap_exclude,
+            });
+            if let Some((window, _)) = self.windows.iter().find(|(w, _)| w.id() == window_id) {
+                if let Err(err) = window.drag_window() {
+                    tracing::warn!(target: "rustamp_ui", error = %err, "drag_window failed");
+                    self.window_drag = None;
+                }
+            }
+            return;
+        }
+        if button == SkinButton::ResizeSe {
+            if let Some((window, _)) = self.windows.iter().find(|(w, _)| w.id() == window_id) {
+                if let Err(err) = window.drag_resize_window(ResizeDirection::SouthEast) {
+                    tracing::warn!(target: "rustamp_ui", error = %err, "drag_resize_window failed");
+                }
+            }
+            return;
+        }
+        self.handle_skin_button(event_loop, kind, button, x, y);
+    }
+
+    fn on_playlist_row_click(&mut self, index: usize) {
+        const DOUBLE_CLICK_MS: u128 = 400;
+        let now = Instant::now();
+        let is_double = self
+            .last_playlist_click
+            .map(|(t, i)| i == index && now.duration_since(t).as_millis() <= DOUBLE_CLICK_MS)
+            .unwrap_or(false);
+
+        if self.modifiers.control_key() {
+            // Ctrl+click: toggle the track in the multi-selection.
+            self.state.playlist.write().toggle_select(index);
+            self.playlist_anchor = Some(index);
+        } else if self.modifiers.shift_key() {
+            // Shift+click: select the range from the anchor to this track.
+            let anchor = self.playlist_anchor.unwrap_or(index);
+            self.state.playlist.write().select_range(anchor, index);
+        } else {
+            self.state.playlist.write().select_only(index);
+            self.playlist_anchor = Some(index);
+        }
+        self.playlist_drag_from = if self.modifiers.control_key() || self.modifiers.shift_key() {
+            // Drag-reorder only makes sense for a single, plain click.
+            None
+        } else {
+            Some(index)
+        };
+        self.dirty_playlist = true;
+
+        if is_double {
+            self.last_playlist_click = None;
+            self.play_selected_or_index(Some(index));
+        } else {
+            self.last_playlist_click = Some((now, index));
+            self.status_message = format!("Selected track {}", index + 1);
+            self.dirty_main = true;
+        }
+    }
+
+    fn play_selected_or_index(&mut self, index: Option<usize>) {
+        let index = index.or_else(|| {
+            self.state
+                .playlist
+                .read()
+                .selected_indices()
+                .into_iter()
+                .next()
+        });
+        if let Some(index) = index {
+            if play_playlist_index(&self.state, &self.audio, index) {
+                self.status_message = format!("Playing track {}", index + 1);
+                self.ensure_playlist_visible(index);
+                self.dirty_playlist = true;
+                self.dirty_main = true;
+            }
+        }
+    }
+
+    fn remove_selected_tracks(&mut self) {
+        let selected = self.state.playlist.read().selected_indices();
+        if selected.is_empty() {
+            return;
+        }
+        let n = selected.len();
+        self.state.playlist.write().remove_selected();
+        self.state.persist_library();
+        self.playlist_drag_from = None;
+        self.last_playlist_click = None;
+        self.status_message = if n == 1 {
+            "Removed track from playlist".into()
+        } else {
+            format!("Removed {n} tracks from playlist")
+        };
+        self.dirty_playlist = true;
+        self.dirty_main = true;
+    }
+
+    fn handle_playlist_drag_at(&mut self, x: i32, y: i32) {
+        let Some(from) = self.playlist_drag_from else {
+            return;
+        };
+        if let SkinButton::PlaylistRow(vis) = self.hit_button(WinKind::Playlist, x, y) {
+            if let Some(to) = self.absolute_playlist_index(vis) {
+                if to != from {
+                    self.state.playlist.write().move_to(from, to);
+                    self.playlist_drag_from = Some(to);
+                    self.dirty_playlist = true;
+                    self.dirty_main = true;
+                }
+            }
+        }
+    }
+
+    fn handle_key(&mut self, event_loop: &ActiveEventLoop, key: Key, key_state: ElementState) {
+        // URL modal captures keyboard (paste / type / enter / esc).
+        if self.handle_url_input_key(&key, key_state) {
+            return;
+        }
+
+        if key_state != ElementState::Pressed {
+            return;
+        }
+
+        // Playlist selection shortcuts (skip when any overlay is open).
+        if matches!(self.playlist_overlay, PlaylistOverlay::None) {
+            if matches!(key, Key::Named(NamedKey::Enter)) {
+                self.play_selected_or_index(None);
+                return;
+            }
+            if matches!(key, Key::Named(NamedKey::Delete)) {
+                self.remove_selected_tracks();
+                return;
+            }
+        }
+
+        let is_char = |k: &Key, letter: &str| {
+            matches!(k, Key::Character(c) if c.as_str().eq_ignore_ascii_case(letter))
+        };
+
+        if is_char(&key, "z") {
+            self.audio.send(PlayerCommand::Previous);
+        } else if is_char(&key, "x") {
+            self.audio.send(PlayerCommand::Play);
+        } else if is_char(&key, "c") {
+            self.audio.send(PlayerCommand::Pause);
+        } else if is_char(&key, "v") {
+            self.audio.send(PlayerCommand::Stop);
+        } else if is_char(&key, "b") {
+            self.audio.send(PlayerCommand::Next);
+        } else if is_char(&key, "r") {
+            self.state.cycle_repeat();
+        } else if is_char(&key, "s") {
+            self.state.toggle_shuffle();
+        } else if matches!(key, Key::Named(NamedKey::ArrowLeft)) {
+            self.audio.send(PlayerCommand::SeekRelativeMs(-5000));
+        } else if matches!(key, Key::Named(NamedKey::ArrowRight)) {
+            self.audio.send(PlayerCommand::SeekRelativeMs(5000));
+        } else if matches!(key, Key::Named(NamedKey::ArrowUp)) {
+            let mut cfg = self.state.config.write();
+            cfg.volume = cfg.volume.saturating_add(5).min(255);
+            self.audio.send(PlayerCommand::SetVolume(cfg.volume));
+        } else if matches!(key, Key::Named(NamedKey::ArrowDown)) {
+            let mut cfg = self.state.config.write();
+            cfg.volume = cfg.volume.saturating_sub(5);
+            self.audio.send(PlayerCommand::SetVolume(cfg.volume));
+        }
+
+        if self.modifiers.control_key() {
+            if is_char(&key, "o") {
+                self.open_audio_files();
+            } else if is_char(&key, "l") {
+                self.open_audio_folder();
+            } else if is_char(&key, "w") {
+                self.toggle_windowshade();
+            } else if is_char(&key, "d") {
+                self.doublesize = !self.doublesize;
+                self.state.config.write().doublesize = self.doublesize;
+                self.resize_all_windows();
+            } else if is_char(&key, "t") {
+                self.state.cycle_time_display();
+            }
+        }
+
+        // Velocidad: teclas "+" / "-" (sin modificador).
+        if is_char(&key, "+") {
+            let next = (self.playback_rate + SPEED_STEP).min(4.0);
+            self.set_playback_rate(next);
+            self.status_message = format!("Velocidad: {next:.2}×");
+            return;
+        }
+        if is_char(&key, "-") {
+            let next = (self.playback_rate - SPEED_STEP).max(0.25);
+            self.set_playback_rate(next);
+            self.status_message = format!("Velocidad: {next:.2}×");
+            return;
+        }
+
+        if self.modifiers.alt_key() {
+            if is_char(&key, "w") {
+                self.toggle_window(WinKind::Main, event_loop);
+            } else if is_char(&key, "e") {
+                self.toggle_window(WinKind::Playlist, event_loop);
+            } else if is_char(&key, "g") {
+                self.toggle_window(WinKind::Eq, event_loop);
+            } else if is_char(&key, "s") {
+                self.toggle_window(WinKind::Settings, event_loop);
+            } else if is_char(&key, "t") {
+                self.toggle_window(WinKind::Tools, event_loop);
+            } else if is_char(&key, "1") {
+                let next = (self.playback_rate + SPEED_STEP).min(4.0);
+                self.set_playback_rate(next);
+                self.status_message = format!("Velocidad: {next:.2}×");
+            } else if is_char(&key, "2") {
+                self.toggle_window(WinKind::Analysis, event_loop);
+            } else if is_char(&key, "3") {
+                self.toggle_normalize_enabled();
+            } else if is_char(&key, "4") {
+                self.toggle_bpm_sync_enabled();
+            } else if is_char(&key, "5") {
+                self.reverse_enabled = !self.reverse_enabled;
+                self.audio.send(PlayerCommand::SetReverse(self.reverse_enabled));
+                self.dirty_main = true;
+                self.status_message = if self.reverse_enabled {
+                    "Reproducción hacia atrás activada".into()
+                } else {
+                    "Reproducción hacia atrás desactivada".into()
+                };
+            } else if is_char(&key, "6") {
+                self.toggle_mix_enabled();
+            } else if is_char(&key, "r") {
+                self.reverse_enabled = !self.reverse_enabled;
+                self.audio.send(PlayerCommand::SetReverse(self.reverse_enabled));
+                self.dirty_reverse = true;
+                self.status_message = if self.reverse_enabled {
+                    "Reproducción hacia atrás activada".into()
+                } else {
+                    "Reproducción hacia atrás desactivada".into()
+                };
+            } else if is_char(&key, "a") {
+                self.run_current_track_analysis();
+                self.toggle_window(WinKind::Analysis, event_loop);
+            }
+        }
+    }
+
+
+    // ── Herramientas: velocidad, análisis, normalización, BPM sync ─────
+
+    /// Aplica (o quita) el bloqueo de pitch en el motor.
+    fn apply_pitch_lock(&self) {
+        self.audio.send(PlayerCommand::SetPitchLock(self.pitch_lock));
+    }
+
+    /// Cambia la velocidad de reproducción y refleja el estado en la UI.
+    fn set_playback_rate(&mut self, rate: f64) {
+        let rate = rate.clamp(0.5, 4.0);
+        self.playback_rate = rate;
+        self.audio.send(PlayerCommand::SetPlaybackRate(rate));
+        self.dirty_speed = true;
+        self.dirty_main = true;
+    }
+
+    /// Ruta local de la pista actual (si la hay).
+    fn current_track_path(&self) -> Option<PathBuf> {
+        self.state
+            .current_location
+            .read()
+            .as_ref()
+            .and_then(|location| location.as_path().map(|path| path.to_path_buf()))
+    }
+
+    /// Activa/desactiva el crossfade (Mix) desde cualquier punto de entrada.
+    fn toggle_mix_enabled(&mut self) {
+        self.mix_enabled = !self.mix_enabled;
+        let ms = if self.mix_enabled {
+            let cfg = self.state.config.read();
+            if cfg.crossfade_ms > 0 { cfg.crossfade_ms } else { 3000 }
+        } else {
+            0
+        };
+        self.audio.send(PlayerCommand::SetCrossfadeMs(ms));
+        self.dirty_main = true;
+        self.dirty_mix = true;
+        self.dirty_settings = true;
+        self.status_message = if self.mix_enabled {
+            format!("Mezcla activada ({ms} ms)")
+        } else {
+            "Mezcla desactivada".into()
+        };
+    }
+
+    /// Activa/desactiva la normalización de loudness.
+    fn toggle_normalize_enabled(&mut self) {
+        self.normalize_enabled = !self.normalize_enabled;
+        self.dirty_normalize = true;
+        self.dirty_settings = true;
+        self.dirty_main = true;
+        if self.normalize_enabled {
+            self.apply_normalization_gain();
+        } else {
+            self.audio.send(PlayerCommand::SetNormalizationGainDb(0.0));
+            self.status_message = "Normalización desactivada".into();
+            self.persist_config();
+        }
+    }
+
+    /// Activa/desactiva la sincronización de tempo al BPM objetivo.
+    fn toggle_bpm_sync_enabled(&mut self) {
+        self.bpm_sync_enabled = !self.bpm_sync_enabled;
+        self.dirty_bpm_sync = true;
+        self.dirty_settings = true;
+        self.dirty_main = true;
+        if self.bpm_sync_enabled {
+            self.apply_bpm_sync();
+        } else {
+            self.set_playback_rate(1.0);
+            self.status_message = "BPM sync off".into();
+            self.persist_config();
+        }
+    }
+
+    /// Lanza el análisis forense (BPM + LUFS) de la pista actual en un hilo
+    /// aparte; el resultado se recoge en el siguiente tick de la UI.
+    fn run_current_track_analysis(&mut self) {
+        if self.analysis_running {
+            return;
+        }
+        let Some(path) = self.current_track_path() else {
+            self.status_message = "No hay pista local para analizar".into();
+            self.dirty_analysis = true;
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.analysis_result_rx = Some(rx);
+        self.analysis_running = true;
+        self.current_bpm = None;
+        self.current_lufs = None;
+        self.status_message = "Analizando pista…".into();
+        self.dirty_analysis = true;
+        std::thread::spawn(move || {
+            let bpm = rustamp_tools::audio::analyze_bpm(&path).map(f64::from);
+            let lufs = rustamp_tools::audio::analyze_loudness(&path);
+            let _ = tx.send((bpm, lufs));
+        });
+    }
+
+    /// Lanza el análisis forense de todas las pistas locales de la playlist.
+    fn run_playlist_analysis(&mut self) {
+        if self.batch_analysis_running {
+            return;
+        }
+        let tracks: Vec<PathBuf> = self
+            .state
+            .playlist
+            .read()
+            .entries()
+            .iter()
+            .filter_map(|entry| entry.location.as_path().map(PathBuf::from))
+            .collect();
+        if tracks.is_empty() {
+            self.status_message = "No hay pistas locales para analizar".into();
+            return;
+        }
+        let total = tracks.len();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.batch_analysis_rx = Some(rx);
+        self.batch_analysis_running = true;
+        self.batch_analysis_progress = (0, total);
+        self.status_message = format!("Analizando {total} pista(s)…");
+        self.dirty_playlist = true;
+        self.dirty_main = true;
+        std::thread::spawn(move || {
+            let mut cache = rustamp_tools::cache::AnalysisCache::load();
+            let mut analyzed = 0usize;
+            let mut failed = 0usize;
+            for (index, path) in tracks.iter().enumerate() {
+                let bpm = rustamp_tools::audio::analyze_bpm(path);
+                let lufs = rustamp_tools::audio::analyze_loudness(path);
+                let _ = cache.insert(path, bpm, lufs);
+                if bpm.is_some() || lufs.is_some() {
+                    analyzed += 1;
+                } else {
+                    failed += 1;
+                }
+                let _ = index; // progreso sólo al terminar
+            }
+            let _ = cache.save();
+            let summary = if failed == 0 {
+                format!("Análisis completado: {analyzed} pista(s)")
+            } else {
+                format!("Análisis completado: {analyzed}/{total} pistas ({failed} sin resultado)")
+            };
+            let _ = tx.send((analyzed, total, Some(summary)));
+        });
+    }
+
+    /// Recoge el resultado del análisis masivo.
+    fn poll_batch_analysis(&mut self) {
+        let Some(rx) = &self.batch_analysis_rx else {
+            return;
+        };
+        let Ok((analyzed, total, summary)) = rx.try_recv() else {
+            return;
+        };
+        self.batch_analysis_rx = None;
+        self.batch_analysis_running = false;
+        self.batch_analysis_progress = (analyzed, total);
+        self.status_message = summary.unwrap_or_else(|| format!("Análisis: {analyzed}/{total}"));
+        self.dirty_playlist = true;
+        self.dirty_main = true;
+    }
+
+    /// Recoge el resultado del análisis en segundo plano.
+    fn poll_analysis_result(&mut self) {
+        let Some(rx) = &self.analysis_result_rx else {
+            return;
+        };
+        let Ok((bpm, lufs)) = rx.try_recv() else {
+            return;
+        };
+        self.analysis_result_rx = None;
+        self.analysis_running = false;
+        self.current_bpm = bpm;
+        self.current_lufs = lufs;
+        // Persistir en analysis.json (cache BPM/LUFS por archivo con firma).
+        if let Some(path) = self.current_track_path() {
+            let mut cache = rustamp_tools::cache::AnalysisCache::load();
+            cache.insert(&path, bpm.map(|b| b.round() as u32), lufs);
+            let _ = cache.save();
+        }
+        self.dirty_analysis = true;
+        self.dirty_normalize = true;
+        self.dirty_bpm_sync = true;
+        self.dirty_settings = true;
+        match (bpm, lufs) {
+            (Some(bpm), Some(lufs)) => {
+                self.status_message = format!("Análisis: {bpm:.1} BPM · {lufs:.1} LUFS");
+            }
+            _ => {
+                self.status_message = "Análisis incompleto (¿ffmpeg/bpm/fpcalc?)".into();
+            }
+        }
+        if self.normalize_enabled {
+            self.apply_normalization_gain();
+        }
+        if self.bpm_sync_enabled {
+            self.apply_bpm_sync();
+        }
+    }
+
+    /// Calcula la ganancia de normalización hacia el objetivo LUFS.
+    fn apply_normalization_gain(&mut self) {
+        let Some(lufs) = self.current_lufs else {
+            self.status_message = "Analiza la pista antes de normalizar".into();
+            self.dirty_normalize = true;
+            return;
+        };
+        let gain_db = (self.normalize_target_lufs - lufs).clamp(-12.0, 12.0);
+        self.audio.send(PlayerCommand::SetNormalizationGainDb(gain_db as f32));
+        self.status_message = format!("Normalización: {gain_db:+.1} dB");
+        self.dirty_normalize = true;
+        self.persist_config();
+    }
+
+    /// Ajusta la velocidad para igualar el tempo de la pista al objetivo.
+    fn apply_bpm_sync(&mut self) {
+        let Some(bpm) = self.current_bpm else {
+            self.status_message = "Analiza la pista antes de sincronizar".into();
+            self.dirty_bpm_sync = true;
+            return;
+        };
+        if bpm <= 0.0 {
+            return;
+        }
+        // Se limita a ±25 % para que el tono siga siendo reconocible.
+        let rate = (self.bpm_sync_target_bpm / bpm).clamp(0.75, 1.25);
+        self.set_playback_rate(rate);
+        self.status_message = format!(
+            "BPM sync: {bpm:.1} → {:.0} BPM ({rate:.2}×)",
+            self.bpm_sync_target_bpm
+        );
+        self.dirty_bpm_sync = true;
+    }
+
+    /// Convierte el nombre textual de una ventana a `WinKind` (dev API).
+    fn parse_win_kind(name: &str) -> Option<WinKind> {
+        match name.to_ascii_lowercase().as_str() {
+            "main" | "player" => Some(WinKind::Main),
+            "playlist" => Some(WinKind::Playlist),
+            "eq" | "equalizer" => Some(WinKind::Eq),
+            "settings" | "preferences" => Some(WinKind::Settings),
+            "tools" => Some(WinKind::Tools),
+            "speed" => Some(WinKind::Speed),
+            "analysis" | "analyze" => Some(WinKind::Analysis),
+            "reverse" => Some(WinKind::Reverse),
+            _ => None,
+        }
+    }
+
+    // ── Ventana Tools: acciones de biblioteca de MusicManager ──────────
+
+    /// Ejecuta una acción de `rustamp-tools` sobre la carpeta de biblioteca
+    /// en un hilo aparte (la UI no se bloquea) y muestra el resultado.
+    fn run_library_action(&mut self, action: LibraryAction) {
+        if self.tools_running {
+            self.tools_output = "Acción en curso…".into();
+            self.dirty_tools = true;
+            return;
+        }
+        let root = self.tools_root.clone();
+        if !root.exists() {
+            self.tools_output = format!("No existe: {}", root.display());
+            self.dirty_tools = true;
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.tools_result_rx = Some(rx);
+        self.tools_running = true;
+        self.tools_output = format!("Ejecutando {}…", action.label());
+        self.dirty_tools = true;
+        std::thread::spawn(move || {
+            let ctx = rustamp_tools::commands::Ctx {
+                root,
+                dry_run: false,
+                yes: true,
+                recursive: true,
+            };
+            let result = match action {
+                LibraryAction::Rename => rustamp_tools::commands::rename::run(&ctx),
+                LibraryAction::Organize => {
+                    rustamp_tools::commands::organize::run(
+                        &ctx,
+                        rustamp_tools::cli::OrganizeBy::Artist,
+                    )
+                }
+                LibraryAction::Consolidate => rustamp_tools::commands::organize::consolidate(&ctx),
+                LibraryAction::Complete => rustamp_tools::commands::complete::run(&ctx),
+                LibraryAction::Dedupe => rustamp_tools::commands::dedupe::run(&ctx, true),
+                LibraryAction::Deps => {
+                    rustamp_tools::deps::print_report();
+                    Ok(())
+                }
+            };
+            let message = match result {
+                Ok(()) => format!("{} completado", action.label()),
+                Err(error) => format!("{} falló: {error:#}", action.label()),
+            };
+            let _ = tx.send(Ok(message));
+        });
+    }
+
+    /// Recoge la carpeta elegida para las acciones de biblioteca.
+    fn poll_tools_folder(&mut self) {
+        let Some(rx) = &self.pending_tools_folder_rx else {
+            return;
+        };
+        let Ok(folder) = rx.try_recv() else {
+            return;
+        };
+        self.pending_tools_folder_rx = None;
+        if let Some(folder) = folder {
+            self.tools_root = folder;
+            self.tools_output = format!("Carpeta: {}", self.tools_root.display());
+            self.dirty_tools = true;
+        }
+    }
+
+
+    /// Rescanea la carpeta de la biblioteca:
+    /// - elimina de la lista las pistas cuyo archivo ya no existe;
+    /// - añade los archivos de audio nuevos que aparezcan en el disco.
+    ///
+    /// Devuelve (eliminadas, añadidas).
+    fn rescan_library(&mut self) -> (usize, usize) {
+        let root = self.tools_root.clone();
+        let mut removed = 0_usize;
+        let mut added = 0_usize;
+
+        if !root.is_dir() {
+            self.status_message = format!("No existe la carpeta: {}", root.display());
+            self.dirty_playlist = true;
+            self.dirty_main = true;
+            return (0, 0);
+        }
+
+        // 1) Recolectar los archivos de audio del disco.
+        let mut on_disk: Vec<PathBuf> = Vec::new();
+        let entries = walkdir::WalkDir::new(&root)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(std::result::Result::ok);
+        {
+            for entry in entries {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let path = entry.path();
+                let is_audio = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .map(|ext| {
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "mp3" | "flac" | "ogg" | "oga" | "opus" | "wav" | "m4a" | "aac" | "wma"
+                        )
+                    })
+                    .unwrap_or(false);
+                if is_audio {
+                    on_disk.push(path.to_path_buf());
+                }
+            }
+        }
+
+        // 2) Quitar de la lista las pistas que ya no están en el disco.
+        let missing: Vec<usize> = {
+            let playlist = self.state.playlist.read();
+            playlist
+                .entries()
+                .iter()
+                .enumerate()
+                .filter_map(|(index, entry)| match entry.location.as_path() {
+                    Some(path) if !path.exists() => Some(index),
+                    _ => None,
+                })
+                .collect()
+        };
+        if !missing.is_empty() {
+            let mut playlist = self.state.playlist.write();
+            // De mayor a menor para no invalidar los índices siguientes.
+            for index in missing.into_iter().rev() {
+                playlist.remove_at(index);
+                removed += 1;
+            }
+        }
+
+        // 3) Añadir los archivos nuevos (evitando duplicados ya en la lista).
+        let known: Vec<PathBuf> = self
+            .state
+            .playlist
+            .read()
+            .entries()
+            .iter()
+            .filter_map(|entry| entry.location.as_path().map(|path| path.to_path_buf()))
+            .collect();
+        let mut new_paths: Vec<PathBuf> = on_disk
+            .into_iter()
+            .filter(|path| !known.contains(path))
+            .collect();
+        new_paths.sort();
+
+        if !new_paths.is_empty() {
+            let locations: Vec<rustamp_core::media_location::MediaLocation> = new_paths
+                .iter()
+                .map(|path| rustamp_core::media_location::MediaLocation::from(path.clone()))
+                .collect();
+            self.audio.send(PlayerCommand::LoadPlaylist(locations));
+            added = new_paths.len();
+        }
+
+        if removed > 0 || added > 0 {
+            self.state.persist_library();
+        }
+        self.status_message = format!(
+            "Rescan: {removed} eliminada(s), {added} añadida(s)"
+        );
+        self.playlist_scroll = 0;
+        self.dirty_playlist = true;
+        self.dirty_main = true;
+        tracing::info!(
+            target: "rustamp_ui",
+            removed,
+            added,
+            root = %root.display(),
+            "library rescanned"
+        );
+        (removed, added)
+    }
+
+    /// Recoge el resultado de la acción de biblioteca en curso.
+    fn poll_tools_result(&mut self) {
+        let Some(rx) = &self.tools_result_rx else {
+            return;
+        };
+        let Ok(result) = rx.try_recv() else {
+            return;
+        };
+        self.tools_result_rx = None;
+        self.tools_running = false;
+        self.tools_output = match result {
+            Ok(message) => message,
+            Err(message) => message,
+        };
+        self.dirty_tools = true;
+        self.status_message = self.tools_output.clone();
+    }
+    fn poll_audio(&mut self) {
+        self.poll_analysis_result();
+        self.poll_tools_result();
+        self.poll_tools_folder();
+        self.poll_batch_analysis();
+        // Coalesce: many PositionMs/Spectrum may be queued; keep only latest.
+        let mut latest_spectrum: Option<Vec<f32>> = None;
+        let mut saw_position = false;
+        for event in self.audio.drain_events() {
+            match event {
+                PlaybackEvent::Spectrum(bars) => {
+                    latest_spectrum = Some(bars);
+                }
+                PlaybackEvent::TrackChanged { index, title, .. } => {
+                    self.state.playlist.write().set_current(index);
+                    self.track_title = title;
+                    self.ensure_playlist_visible(index);
+                    self.dirty_main = true;
+                    self.dirty_playlist = true;
+                    // La pista nueva necesita su propio análisis (BPM/LUFS).
+                    self.current_bpm = None;
+                    self.current_lufs = None;
+                    self.dirty_analysis = true;
+                    self.dirty_normalize = true;
+                    self.dirty_bpm_sync = true;
+                }
+                PlaybackEvent::PositionMs(_) => {
+                    // Position is also written into state by the audio thread.
+                    // Seek bar paints from state; don't thrash on every event.
+                    saw_position = true;
+                }
+                PlaybackEvent::StateChanged(state) => {
+                    self.playback_state = state;
+                    self.dirty_main = true;
+                }
+                PlaybackEvent::Error(msg) => {
+                    self.status_message = msg;
+                    self.dirty_main = true;
+                    self.dirty_playlist = true;
+                }
+            }
+        }
+        if let Some(bars) = latest_spectrum {
+            self.spectrum = bars;
+            self.dirty_main = true;
+        }
+        if saw_position {
+            self.dirty_main = true;
+        }
+    }
+}
+
+impl ApplicationHandler<UiAction> for RustampApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        tracing::debug!(target: "rustamp_ui", "ApplicationHandler::resumed");
+        self.create_windows(event_loop);
+        for (window, ws) in &self.windows {
+            if ws.visible {
+                window.request_redraw();
+            }
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UiAction) {
+        self.handle_ui_action(event_loop, event);
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        self.poll_dev_commands(event_loop);
+        match event {
+            WindowEvent::CloseRequested => {
+                // Aux windows: hide. Main / OS close of any window: quit app.
+                if let Some((_, ws)) = self.windows.iter().find(|(w, _)| w.id() == window_id) {
+                    if ws.kind != WinKind::Main {
+                        let kind = ws.kind;
+                        self.toggle_window(kind, event_loop);
+                        return;
+                    }
+                }
+                self.request_quit(event_loop);
+            }
+            WindowEvent::Moved(pos) => {
+                let kind = self
+                    .windows
+                    .iter()
+                    .find(|(w, _)| w.id() == window_id)
+                    .map(|(_, ws)| ws.kind);
+                let Some(kind) = kind else { return };
+                if kind == WinKind::Settings {
+                    return;
+                }
+                // Only snap/move the primary dragged window; companions follow via offsets.
+                if self.window_drag.as_ref().is_some_and(|d| d.kind == kind) {
+                    self.apply_window_move_with_snap(kind, pos, false);
+                }
+            }
+            WindowEvent::Resized(size) => {
+                tracing::debug!(
+                    target: "rustamp_ui",
+                    window_id = ?window_id,
+                    size = ?size,
+                    "WindowEvent::Resized"
+                );
+                if let Some((_, win)) = self.windows.iter().find(|(w, _)| w.id() == window_id) {
+                    if win.kind == WinKind::Playlist && size.width > 0 && size.height > 0 {
+                        self.playlist_custom_size = Some(size);
+                    }
+                }
+                if let Some(ws) = self.surfaces.get_mut(&window_id) {
+                    Self::resize_surface(&mut ws.surface, size, "WindowEvent::Resized");
+                }
+            }
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::KeyboardInput { event, .. } => {
+                self.handle_key(event_loop, event.logical_key, event.state);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = position;
+                let x = position.x as i32;
+                let y = position.y as i32;
+                // Tooltip: el botón bajo el cursor de esta ventana.
+                let kind_now = self
+                    .windows
+                    .iter()
+                    .find(|(w, _)| w.id() == window_id)
+                    .map(|(_, ws)| ws.kind);
+                if let Some(kind_now) = kind_now {
+                    let button = self.hit_button(kind_now, x, y);
+                    let has_tip = !matches!(button, SkinButton::None)
+                        && !rustamp_skin::tooltip_for(button).is_empty();
+                    let new_tip = if has_tip {
+                        Some((kind_now, button))
+                    } else {
+                        None
+                    };
+                    if new_tip != self.hover_tooltip {
+                        self.hover_tooltip = new_tip;
+                        self.hover_since = Instant::now();
+                        self.dirty_main = true;
+                        self.dirty_playlist = true;
+                        self.dirty_eq = true;
+                        self.dirty_settings = true;
+                        self.dirty_tools = true;
+                    }
+                }
+                if let Some(drag) = self.slider_drag {
+                    self.apply_slider_at(drag, x, y);
+                }
+                let over_playlist = self
+                    .windows
+                    .iter()
+                    .any(|(w, ws)| w.id() == window_id && ws.kind == WinKind::Playlist);
+                if over_playlist && self.playlist_drag_from.is_some() {
+                    self.handle_playlist_drag_at(x, y);
+                }
+            }
+            WindowEvent::MouseInput {
+                button: MouseButton::Left,
+                state,
+                ..
+            } => {
+                let kind = self
+                    .windows
+                    .iter()
+                    .find(|(w, _)| w.id() == window_id)
+                    .map(|(_, ws)| ws.kind);
+                if let Some(kind) = kind {
+                    let x = self.cursor.x as i32;
+                    let y = self.cursor.y as i32;
+                    match state {
+                        ElementState::Pressed => {
+                            if kind == WinKind::Playlist
+                                && self.handle_playlist_overlay_click(x, y)
+                            {
+                                // Overlay consumed the click.
+                            } else {
+                                self.handle_mouse_press(event_loop, window_id, kind, x, y);
+                            }
+                        }
+                        ElementState::Released => {
+                            self.slider_drag = None;
+                            self.playlist_drag_from = None;
+                            // Final snap pass when the title-bar drag ends (may re-dock).
+                            if let Some(drag) = self.window_drag.take() {
+                                if let Some(pos) = self
+                                    .windows
+                                    .iter()
+                                    .find(|(_, ws)| ws.kind == drag.kind)
+                                    .and_then(|(w, _)| w.outer_position().ok())
+                                {
+                                    let kind = drag.kind;
+                                    self.window_drag = Some(drag);
+                                    self.apply_window_move_with_snap(kind, pos, true);
+                                    self.window_drag = None;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            WindowEvent::MouseInput {
+                button: MouseButton::Right,
+                state: ElementState::Pressed,
+                ..
+            } => {
+                if let Some((_, ws)) = self.windows.iter().find(|(w, _)| w.id() == window_id) {
+                    if ws.kind == WinKind::Playlist {
+                        let x = self.cursor.x as i32;
+                        let y = self.cursor.y as i32;
+                        if let SkinButton::PlaylistRow(vis) = self.hit_button(ws.kind, x, y) {
+                            if let Some(index) = self.absolute_playlist_index(vis) {
+                                self.state.playlist.write().select_only(index);
+                                self.playlist_overlay = PlaylistOverlay::ContextMenu {
+                                    track_index: index,
+                                    x,
+                                    y,
+                                };
+                                self.mark_playlist_dirty();
+                            }
+                        }
+                    }
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some((_, ws)) = self.windows.iter().find(|(w, _)| w.id() == window_id) {
+                    if ws.kind == WinKind::Playlist {
+                        let lines = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => y as i32,
+                            MouseScrollDelta::PixelDelta(p) => (p.y / 30.0).round() as i32,
+                        };
+                        self.scroll_playlist(-lines);
+                    }
+                }
+            }
+            WindowEvent::DroppedFile(path) => {
+                // Only the playlist window accepts drops: files/folders are
+                // appended to the active playlist.
+                let over_playlist = self
+                    .windows
+                    .iter()
+                    .any(|(w, ws)| w.id() == window_id && ws.kind == WinKind::Playlist);
+                if !over_playlist {
+                    return;
+                }
+                if path.is_dir() {
+                    self.status_message = "Scanning dropped folder…".into();
+                    self.pending_drop_scan_rx = Some(spawn_scan_audio_dir(path));
+                } else {
+                    self.add_dropped_paths(vec![path]);
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                self.poll_audio();
+                let kind = self
+                    .windows
+                    .iter()
+                    .find(|(w, _)| w.id() == window_id)
+                    .map(|(_, ws)| ws.kind);
+                match kind {
+                    Some(ws_kind) if self.windows.iter().any(|(w, ws)| w.id() == window_id && ws.visible) => {
+                        tracing::trace!(
+                            target: "rustamp_ui",
+                            window = Self::win_kind_name(ws_kind),
+                            window_id = ?window_id,
+                            "RedrawRequested"
+                        );
+                        match ws_kind {
+                            WinKind::Main => self.dirty_main = false,
+                            WinKind::Playlist => self.dirty_playlist = false,
+                            WinKind::Eq => self.dirty_eq = false,
+                            WinKind::Settings => {
+                                self.dirty_settings = false;
+                                self.dirty_normalize = false;
+                                self.dirty_bpm_sync = false;
+                                self.dirty_mix = false;
+                            }
+                            WinKind::Tools => self.dirty_tools = false,
+                            WinKind::Speed => self.dirty_speed = false,
+                            WinKind::Analysis => self.dirty_analysis = false,
+                            WinKind::Reverse => self.dirty_reverse = false,
+                        }
+                        self.render_window(window_id, ws_kind);
+                    }
+                    Some(ws_kind) => {
+                        tracing::debug!(
+                            target: "rustamp_ui",
+                            window = Self::win_kind_name(ws_kind),
+                            window_id = ?window_id,
+                            "RedrawRequested ignored: window not visible"
+                        );
+                    }
+                    None => {
+                        tracing::warn!(
+                            target: "rustamp_ui",
+                            window_id = ?window_id,
+                            "RedrawRequested for unknown window"
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.poll_audio();
+        self.poll_file_dialogs();
+        self.poll_dev_commands(event_loop);
+
+        // Keep overlay dialogs visually responsive while open.
+        if !matches!(self.playlist_overlay, PlaylistOverlay::None) {
+            self.dirty_playlist = true;
+        }
+        // While playing, refresh main for seek bar / spectrum from shared state.
+        if self.playback_state == PlaybackState::Playing {
+            self.dirty_main = true;
+        }
+
+        // Wait when idle; WaitUntil only while playing / pending async work.
+        // Tray/hotkeys wake the loop via EventLoopProxy user events.
+        const UI_TICK: Duration = Duration::from_millis(50); // ~20 Hz
+        if self.needs_ui_tick() {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + UI_TICK));
+        } else {
+            event_loop.set_control_flow(ControlFlow::Wait);
+        }
+
+        // Cap paint rate. Paint only via RedrawRequested (not here) so input can
+        // interleave and we don't block the event loop inside about_to_wait.
+        if self.last_paint.elapsed() < UI_TICK {
+            return;
+        }
+        if !self.dirty_main && !self.dirty_playlist && !self.dirty_eq {
+            return;
+        }
+        self.last_paint = Instant::now();
+        self.request_dirty_redraws();
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        tracing::debug!(target: "rustamp_ui", "ApplicationHandler::exiting");
+        self.surfaces.clear();
+        self.windows.clear();
+    }
+}
+
+/// Start the UI event loop. `attach` receives an `EventLoopProxy` so tray/hotkeys
+/// can wake the loop with [`UiAction`]s. Return value is kept alive until exit
+/// (e.g. tray icon + hotkey manager).
+pub fn run<F, G>(
+    state: Arc<PlayerStateMachine>,
+    audio: AudioEngineHandle,
+    theme: Box<dyn Theme>,
+    dev_rx: Option<Receiver<DevRequest>>,
+    attach: F,
+) where
+    F: FnOnce(EventLoopProxy<UiAction>) -> anyhow::Result<G>,
+    G: 'static,
+{
+    tracing::info!(
+        target: "rustamp_ui",
+        theme = theme.id().as_str(),
+        dev_mode = is_dev_mode(),
+        dev_api = dev_rx.is_some(),
+        "starting UI event loop"
+    );
+    let mut builder = EventLoop::<UiAction>::with_user_event();
+    // winit 0.30 cannot hide windows or receive file drops on Wayland (no
+    // wl_data_device, `set_visible` is a no-op). When both Wayland and X11/
+    // XWayland are available, run on X11 so hide/show, position queries and
+    // drag & drop all work. Set RUSTAMP_FORCE_WAYLAND=1 to keep Wayland.
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some()
+            && std::env::var_os("DISPLAY").is_some()
+            && std::env::var_os("RUSTAMP_FORCE_WAYLAND").is_none()
+        {
+            use winit::platform::x11::EventLoopBuilderExtX11;
+            builder.with_x11();
+            tracing::info!(
+                target: "rustamp_ui",
+                "Wayland+X11 session detected: running on X11 so window hide/show and file drag & drop work; set RUSTAMP_FORCE_WAYLAND=1 to override"
+            );
+        }
+    }
+    let event_loop = builder.build().expect("event loop");
+    let proxy = event_loop.create_proxy();
+    let _guards = match attach(proxy) {
+        Ok(g) => g,
+        Err(err) => {
+            tracing::error!(target: "rustamp_ui", error = %err, "failed to attach tray/hotkeys");
+            panic!("attach tray/hotkeys: {err}");
+        }
+    };
+    let mut app = RustampApp::new(state, audio, theme, dev_rx);
+    if let Err(err) = event_loop.run_app(&mut app) {
+        tracing::error!(target: "rustamp_ui", error = %err, "event loop failed");
+        panic!("run app: {err}");
+    }
+}

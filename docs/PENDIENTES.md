@@ -1,0 +1,120 @@
+# RustAMP+ - Pendientes
+
+Este proyecto fusiona el reproductor Winamp‑alegre de RustAMP con las herramientas de gestión de biblioteca de MusicManager.
+
+## 0️⃣ Inmediatas — Funcionalidad real en las ventanas ⚙️
+
+> El usuario pidió (2026-11-15): **¡sin placeholders!** Las 6 funciones de MusicManager deben vivir en ventanas acoplables con botones tipo EQ/Playlist, y deben FUNCIONAR.
+
+- [x] **Velocidad de reproducción** — ✅ botones `−`/`+` en la barra principal (paso 0.05×, 0.25–4.0×) + **checkbox Pitch** (time-stretch real con `SincFixedIn`, tono constante). Sin ventana propia
+- [x] **Análisis forense de pistas** (`WinKind::Analysis`, Alt+2) — ✅ hilo aparte con `analyze_bpm`/`analyze_loudness`, BPM/LUFS en pantalla, atajo Alt+A
+  - [x] Persistir el resultado del análisis en `AnalysisCache` (`analysis.json`) desde la UI — hecho el 2026-11-18 (análisis por pista Y batch del playlist, ver ronda 5)
+- [x] **Nivelar volumen (Normalize)** (`WinKind::Normalize`, Alt+3) — ✅ ganancia `(objetivo − LUFS)` ±12 dB aplicada en el DSP, on/off + objetivos −14/−16/−23 LUFS
+- [x] **Nivelar según tempo (BpmSync)** (`WinKind::BpmSync`, Alt+4) — ✅ `rate = objetivo / BPM` limitado a 0.75–1.25×, on/off + 5 objetivos BPM
+- [x] **Reproducción hacia atrás** — ✅ botón junto al Play (flecha invertida), pista decodificada e invertida frame a frame, atajos Alt+R / Alt+5. Sin ventana propia
+- [x] **Mezcla de pistas (Mix / crossfade)** (`WinKind::Mix`, Alt+6) — ✅ `SetCrossfadeMs` + fade-in/fade-out reales en los bordes de pista, 6 presets (0–8 s)
+  - [ ] Crossfade solapado (overlap real entre dos pistas) en vez de fundidos en el borde
+- [x] **Duplicados** ✅ Etapa MD5 → fpcalc → AcoustID implementada y probada (ver RESUELTOS)
+
+## 1️⃣ Interfaz de usuario
+
+### Hecho en esta ronda (6ª tanda, 2026-11-18/19)
+- [x] **Reversa ya visible**: el botón de reproducción hacia atrás estaba oculto bajo Stop (se pintaba manualmente con píxeles a la izquierda de Stop, que se pintaba encima) — ahora usa `IconId::Reverse` (`reverse.svg`, flecha + barra) en un botón propio 22 px entre Play y Stop, con el mismo tratamiento visual que el resto de iconos
+- [x] **Normalize = solo icono**: el botón "Normalize" de la fila de herramientas de Dark Studio se eliminó y pasa a la fila de iconos junto a Mix (`IconId::Normalize`, `normalize.svg` — barras bajo un techo)
+- [x] **Pitch = solo icono**: el checkbox "Pitch ☐" de texto junto a la velocidad pasó a la fila de iconos (`IconId::Pitch`, `pitch.svg` — nota musical); el row de velocidad queda `− [valor] +` solamente
+- [x] **Fila de iconos completa** (Dark Studio): `shuffle · repeat · mix · normalize · pitch` — todos 22 px con fondo acentuado cuando están activos; los hit regions se desplazaron en consecuencia (reversa: nuevos márgenes; strip inicia en x=166)
+- [x] **Tool row de Dark Studio** queda con **solo Analysis** (Normalize se mudó a la fila de iconos)
+- [x] Verificación con dev API + captura X11 de la ventana: reversa alterna ON↔OFF en su nueva posición, Normalize y Pitch alternan ON↔OFF desde los iconos (mensajes "Normalización…" / "Pitch bloqueado/libre"), captura confirma el layout (`1.00×` visible, strip de 5 iconos)
+- [x] Release reempaquetado en `dist/` (21:41) y **94 tests verdes**
+- [ ] Classic no tiene controles de Pitch en Main (no había allí ni checkbox ni botón; sin cambios)
+- [ ] El botón "Normalize" de Classic sigue siendo texto dentro de la fila de herramientas clásica (no hay hueco para otro icono junto a Mix sin re-flujo del toggle row); si se desea el mismo tratamiento icono+junto a Mix, pedirlo
+
+### Hecho en esta ronda (5ª tanda, 2026-11-18/19)
+- [x] **Tools con textos saneados**: etiquetas recortadas (clipping) en ambos temas, botones más anchos en Classic, rutas de carpeta y mensajes de estado recortados y anclados — ya no se montan
+- [x] **Settings con 4 pestañas en AMBOS temas** (Appearance | Mix | Normalize | BPM Sync):
+  - Normalize: ON/OFF + presets −14/−16/−23 LUFS + línea "actual"
+  - BPM Sync: ON/OFF + objetivos 90/110/128/140/160 BPM + BPM actual
+- [x] **Ventanas independientes Normalize / BpmSync / Mix ELIMINADAS por completo** (WinKind, WindowKind, pintado, hit-tests, dock/snap, atajos Alt+3/4/6 → toggles, ayuda dev API) — sus opciones viven solo en Settings / la barra Main
+- [x] **Playlist footer con "Analyze"** (ambos temas): análisis batch de **todas las pistas locales de la playlist** en hilo aparte → `analysis.json`, mensaje "Análisis completado: N pista(s)". Verificado con pista real (3/3 analizadas)
+- [x] **El análisis por pista también persiste en `analysis.json`** (antes solo vía CLI)
+- [x] **RUSTAMP Classic Main gana fila de herramientas** (`MAIN_H` 116→134 px): botones **Analysis** (abre ventana) y **Normalize** (on/off), igual que Dark Studio
+- [x] **Dark Studio Main**: fila de herramientas = Analysis (ventana) + Normalize (on/off); BPM Sync ya no tiene botón (solo Settings → BPM Sync)
+- [x] Verificación con dev API release: tabs Settings, BPM 128, Mix ON/OFF, Analyze del Playlist, Main Classic (Analysis abre, Normalize alterna) — todo OK; **94 tests verdes**; release reempaquetado en `dist/`
+- [x] Higiene: instancia dev cerrada y `config.toml` restaurado byte-idéntico al estado previo (theme/crossfade/EQ)
+- [ ] Barra de progreso/cancelación para el análisis batch y las acciones de biblioteca
+
+### Hecho en esta ronda (4ª tanda, cierre)
+- [x] **Tooltips**: al posar el cursor sobre **cualquier botón/control** aparece una etiqueta flotante con su nombre (temas Dark Studio y RUSTAMP Classic)
+- [x] **Botón de mezcla (Mix)** en la barra principal: icono de **flechas entrelazadas** (`mix.svg`), clic para activar/desactivar el crossfade (estado activo con fondo acentuado)
+- [x] **Settings → nueva pestaña `Mix`**: botón Enabled (ON/OFF) + **Duration** (0–6 s) para los segundos de "entrelazamiento"
+- [x] **Barra principal reorganizada** (Dark Studio): transporte centrado, **fila de toggles** (Shuffle · Repeat · Mix) visible bajo el transporte, fila de velocidad (`− [valor] +` + checkbox Pitch), fila de herramientas y dock inferior; ventana más alta (222 px). Sin solapamientos (fila herramientas 140→148, dock 162→172, alto 214→222)
+- [x] **Repeat con "1"** visible al repetir una sola canción; ciclo Off → All → One con indicador
+- [x] **Reversa visible también en RUSTAMP Classic**: icono `reverse.svg` en la barra de transporte junto a Next
+- [x] **Mix en RUSTAMP Classic**: botón con flechas entrelazadas en la **fila de toggles** (junto a Shuffle/Repeat, `MIX_BTN_X=242`, `TOGGLE_Y=88`) — la posición lateral anterior solapaba con el Seek y se descartó; pestaña Mix en PREFS
+- [x] Botón de rescan circular ya presente junto a `+`/`−` en la biblioteca (ronda anterior)
+- [x] **Shuffle con mensaje de estado** (`Aleatorio: activado/desactivado`)
+- [x] **Verificación en máquina real (dev API)**: Mix en Main (ambas activan/desactivan, 3 s por defecto), Repeat ciclo completo (Off→All→One), Settings→Mix: ON/OFF en ambas direcciones, preset 2 s, preset 0 s (desactiva), reverse en Classic — todo OK; la app permanece viva
+- [ ] (Nota) A las 02:30:11 la app se cerró una sola vez: cero panics, cierres CloseRequested Settings→Eq→Playlist (orden inverso de creación) → `exiting`; ningún handler nuestro llama a toggle/request_quit; **no reproducible** (ver RESUELTOS). Config guardada correctamente
+
+### Hecho en esta ronda (3ª tanda)
+- [x] **Botón circular de rescan** en la barra de la biblioteca (quita lo que no existe, añade lo nuevo)
+- [x] Botones de la fila de herramientas con estado on/off real (se repintan al abrir/cerrar)
+- [x] Layout de la ventana principal reorganizado: `tools 128 | speed 148 | dock 170` (alto 196 px)
+
+
+### Hecho en esta ronda (2ª tanda)
+- [x] **Ventana Tools funcional**: 6 acciones reales de MusicManager (Rename, Organize, Consolidate, Complete, Dedupe, Deps) en hilo aparte + selector de carpeta
+- [x] Pintado de las 6 ventanas de herramientas en el tema **RUSTAMP Classic** (ya no usa el chrome genérico)
+- [x] Persistir el resultado del análisis (BPM/LUFS) en `analysis.json` desde la UI — hecho el 2026-11-18 (ronda 5)
+- [ ] Barra de progreso/cancelación del análisis y de las acciones de biblioteca
+- [ ] Sliders continuos (los presets de velocidad/crossfade son botones discretos)
+
+- [x] Análisis forense verificado con pista real (225 BPM / −22 LUFS detectados)
+- [x] Normalización verificada (−1.0 dB aplicado hacia −23 LUFS)
+- [x] BPM sync verificado (225 → 140 BPM = 0.75×, limitado a ±25 %)
+- [x] Velocidad verificada (1.50× aplicado al motor)
+- [x] Crossfade verificado (4000 ms persistidos en config)
+- [x] Dev API ampliada + `dev.py` para pruebas automatizadas
+- [x] 10 tests nuevos (velocidad, reversa, normalización); suite del workspace verde
+- [x] Release compilado y empaquetado en `dist/` (`empaquetar.sh`)
+
+
+- [x] Controles reales en las 6 ventanas (Dark Studio) — ✅ `paint_tool_window` + `tool_hits`
+  - [x] Pintado equivalente en el tema **RUSTAMP Classic** ✅
+- [ ] Progreso de análisis con barra + cancelación
+- [ ] Persistencia de estado (ui.json) para las ventanas nuevas
+- [ ] Ajuste de ventana Tools en tema clásico (botón TL ya existe)
+
+## 2️⃣ Compatibilidad y empaquetado
+
+- [x] **CI macOS**: `macos-latest` + `aarch64-apple-darwin` añadidos a la matriz del release workflow
+- [x] **Empaquetado del CLI** `rustamp-tools` en los 3 sistemas del workflow
+- [ ] Artefacto universal macOS (`lipo` x86_64 + arm64)
+- [x] Binarios de release Linux x86_64 — **`dist/rustamp` (20 MB) + `dist/rustamp-tools` (6.4 MB)** vía `empaquetar.sh`
+- [x] GUI arranca en Linux (X11 verificado: crea Main/Playlist/Eq y las 6 ventanas de herramientas)
+- [ ] Windows (x86_64-pc-windows-msvc): compilación local no disponible aquí; validado solo por CI
+
+## 3️⃣ Publicación
+
+- [ ] GitHub Releases Linux / Windows / macOS
+- [ ] README con nuevas ventanas/tooling
+- [ ] Firmas/notarios (opcional)
+
+## ✅ Completado (ver RESUELTOS.md)
+
+- Configuración del workspace fusionado, crate `rustamp-tools`, CLI completo
+- Infraestructura de ventanas Tools + 6 ventanas nuevas + atajos Alt+T / Alt+1..6
+- Dedupe por etapas (MD5 → huella local → AcoustID con bucket de duración) + cache de huellas + 36 tests verdes
+- Directorio de config renombrado `music-manager` → `rustamp-tools`
+- Tooltips en todos los controles (Dark Studio + RUSTAMP Classic)
+- Botón Mix (flechas entrelazadas) en la barra principal + pestaña Mix en Settings (Enabled + Duration)
+- Barra principal reorganizada: transporte centrado, fila Shuffle·Repeat·Mix visible, repeat con "1" en modo One
+- Reversa visible en RUSTAMP Classic junto al transporte; Mix en la fila de toggles de Classic
+- Release Linux empaquetado en `dist/` (Binarios 20 MB + 6.4 MB) — build verificado 2026-11-18 con Main 222 px sin solapes
+
+## Glosario
+
+- `WinKind::Tools`: Panel de gestión de biblioteca.
+- `rustamp-tools`: Crate de lógica de MusicManager + binario CLI.
+- `analysis.json`: Caché de BPM/LUFS/huellas indexada por ruta absoluta.
+- `ui.json`: Persistencia de configuración de ventanas adicionales.

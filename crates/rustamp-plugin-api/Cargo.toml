@@ -1,0 +1,12 @@
+[package]
+name = "rustamp-plugin-api"
+description = "Stable C ABI for RustAMP plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[dependencies]

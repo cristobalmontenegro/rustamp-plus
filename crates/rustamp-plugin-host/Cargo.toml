@@ -1,0 +1,12 @@
+[package]
+name = "rustamp-plugin-host"
+description = "Dynamic plugin loader for RustAMP"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+libloading = { workspace = true }
+rustamp-plugin-api = { workspace = true }
+thiserror = { workspace = true }

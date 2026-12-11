@@ -1,0 +1,22 @@
+[package]
+name = "rustamp-skin"
+description = "Themes, SVG icons, and classic WSZ skin loader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+fontdue = { workspace = true }
+image = { workspace = true }
+resvg = { workspace = true }
+rustamp-core = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tiny-skia = { workspace = true }
+tracing = { workspace = true }
+usvg = { workspace = true }
+zip = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

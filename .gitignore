@@ -1,0 +1,56 @@
+# Rust build output (includes local probe crates under target/)
+/target/
+**/target/
+
+# Binarios empaquetados por scripts/empaquetar.sh
+/dist/
+**/*.rs.bk
+
+# Local agent rules, research wiki, roadmap, and personal smoke tests
+.agents/
+wiki/
+ROADMAP.md
+
+# IDE / editor
+.idea/
+.vscode/
+*.code-workspace
+*.swp
+*.swo
+*~
+.fleet/
+
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini
+ehthumbs.db
+
+# Secrets / local env
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs and local runtime junk
+*.log
+*.tmp
+*.temp
+*.orig
+*.rej
+
+# Python tooling next to assets (e.g. icon generators)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Media / skin caches that should never ship with source
+*.wsz
+*.mp3
+*.flac
+*.wav
+*.m3u
+*.m3u8
+*.pls

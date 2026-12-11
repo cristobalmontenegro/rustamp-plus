@@ -1,0 +1,24 @@
+[package]
+name = "rustamp-ui"
+description = "RustAMP UI windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow = { workspace = true }
+dirs = "6"
+arboard = "3" # clipboard on dialog thread only (never UI thread)
+image = { workspace = true }
+parking_lot = { workspace = true }
+rfd = { workspace = true }
+rustamp-audio = { workspace = true }
+rustamp-core = { workspace = true }
+rustamp-skin = { workspace = true }
+rustamp-tools = { workspace = true }
+serde_json = { workspace = true }
+softbuffer = { workspace = true }
+tracing = { workspace = true }
+winit = { workspace = true }
+walkdir = "2"

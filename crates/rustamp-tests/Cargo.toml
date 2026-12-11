@@ -1,0 +1,45 @@
+[package]
+name = "rustamp-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+hound = "3"
+rustamp-audio = { workspace = true }
+rustamp-core = { workspace = true }
+rustamp-skin = { workspace = true }
+tempfile = "3"
+
+[[test]]
+name = "playlist_m3u"
+path = "../../tests/playlist_m3u.rs"
+
+[[test]]
+name = "skin_wsz"
+path = "../../tests/skin_wsz.rs"
+
+[[test]]
+name = "eq_preset"
+path = "../../tests/eq_preset.rs"
+
+[[test]]
+name = "player_seek"
+path = "../../tests/player_seek.rs"
+
+[[test]]
+name = "playback_rate"
+path = "../../tests/playback_rate.rs"
+
+[[test]]
+name = "reverse_and_normalize"
+path = "../../tests/reverse_and_normalize.rs"
+
+[[test]]
+name = "pitch_lock"
+path = "../../tests/pitch_lock.rs"
+
+[[test]]
+name = "library_rescan"
+path = "../../tests/library_rescan.rs"
