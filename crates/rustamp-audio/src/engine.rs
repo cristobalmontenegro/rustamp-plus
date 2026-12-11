@@ -209,6 +209,13 @@ struct PlaybackContext {
     keep_position_gen: Option<u64>,
     /// Apertura en pausa en una posición (gen, ms): ver `CueTrack`.
     cue: Option<(u64, u64)>,
+    /// Mezcla solapada: la pista anterior sigue sonando aquí, bajando,
+    /// mientras la nueva sube (fundido de potencia constante).
+    tail: Option<Box<PlaybackContext>>,
+    /// Frames de salida del fundido (total, hechos) para la pista saliente.
+    tail_fade: (u64, u64),
+    /// Fundido de entrada de la pista nueva (total, hechos).
+    fade_in: Option<(u64, u64)>,
 }
 
 impl PlaybackContext {
@@ -231,7 +238,95 @@ impl PlaybackContext {
             reverse_total_frames: 0,
             keep_position_gen: None,
             cue: None,
+            tail: None,
+            tail_fade: (0, 0),
+            fade_in: None,
         }
+    }
+
+    /// Empieza la mezcla solapada: lo que suena pasa a `tail` (sigue
+    /// sonando y baja durante `fade_ms`) y el contexto queda libre para
+    /// abrir la pista siguiente, que subirá en el mismo tiempo.
+    fn begin_crossfade(&mut self, fade_ms: u32) {
+        let mut tail = PlaybackContext::new();
+        tail.output_rate = self.output_rate;
+        tail.output_channels = self.output_channels;
+        std::mem::swap(&mut tail.decoder, &mut self.decoder);
+        std::mem::swap(&mut tail.pcm_buffer, &mut self.pcm_buffer);
+        std::mem::swap(&mut tail.converter, &mut self.converter);
+        tail.read_offset = self.read_offset;
+        tail.eof = self.eof;
+        tail.sample_rate = self.sample_rate;
+        tail.channels = self.channels;
+        tail.position_samples = self.position_samples;
+        // La pista nueva conserva velocidad y pitch.
+        self.converter.set_rate(tail.converter.rate());
+        self.converter.set_pitch_lock(tail.converter.pitch_lock());
+        self.read_offset = 0;
+        self.eof = false;
+        self.position_samples = 0;
+        let frames = fade_ms as u64 * self.output_rate as u64 / 1000;
+        self.tail = Some(Box::new(tail));
+        self.tail_fade = (frames.max(1), 0);
+        self.fade_in = Some((frames.max(1), 0));
+    }
+
+    /// Corta la mezcla en curso (stop, seek, cambio manual de pista…).
+    fn cancel_crossfade(&mut self) {
+        self.tail = None;
+        self.fade_in = None;
+    }
+
+    /// Frames de salida con la mezcla solapada aplicada.
+    fn read_mixed_frames(&mut self, frame_count: usize) -> Vec<f32> {
+        let ch = self.output_channels.max(1);
+        let mut out = if self.is_loaded() {
+            self.read_output_frames(frame_count)
+        } else {
+            Vec::new()
+        };
+        out.resize(frame_count * ch, 0.0);
+        let main_loaded = self.is_loaded();
+        // Subida de la pista nueva.
+        if let Some((total, done)) = self.fade_in.as_mut() {
+            if main_loaded {
+                for frame in out.chunks_mut(ch) {
+                    let t = (*done as f64 / *total as f64).min(1.0);
+                    let g = (t * std::f64::consts::FRAC_PI_2).sin() as f32;
+                    for s in frame.iter_mut() {
+                        *s *= g;
+                    }
+                    *done += 1;
+                }
+                if *done >= *total {
+                    self.fade_in = None;
+                }
+            } else {
+                for s in out.iter_mut() {
+                    *s = 0.0;
+                }
+            }
+        }
+        // Bajada de la saliente, sumada encima.
+        if let Some(tail) = self.tail.as_mut() {
+            let tail_samples = tail.read_output_frames(frame_count);
+            let (total, done) = &mut self.tail_fade;
+            for (i, frame) in out.chunks_mut(ch).enumerate() {
+                let t = (*done as f64 / *total as f64).min(1.0);
+                let g = (t * std::f64::consts::FRAC_PI_2).cos() as f32;
+                for (c, s) in frame.iter_mut().enumerate() {
+                    if let Some(v) = tail_samples.get(i * ch + c) {
+                        *s += v * g;
+                    }
+                }
+                *done += 1;
+            }
+            let finished = *done >= *total || tail.at_track_end() || tail_samples.is_empty();
+            if finished {
+                self.tail = None;
+            }
+        }
+        out
     }
 
     fn set_output_format(&mut self, rate: u32, channels: usize) {
@@ -557,7 +652,7 @@ fn audio_thread(
                         return;
                     }
 
-                    let mut samples = ctx.read_output_frames(frame_count);
+                    let mut samples = ctx.read_mixed_frames(frame_count);
                     if samples.len() < out.len() {
                         samples.resize(out.len(), 0.0);
                     }
@@ -591,13 +686,14 @@ fn audio_thread(
                         if cfg.crossfade_ms != last_fade_ms {
                             last_fade_ms = cfg.crossfade_ms;
                         }
-                        if last_fade_ms > 0 {
+                        // Solo el final de la última pista (sin siguiente con
+                        // la que solapar) baja en el borde; el resto se mezcla.
+                        if last_fade_ms > 0 && ctx.tail.is_none() && !ctx.reverse {
                             let dur = *state_cb.duration_ms.read();
                             let pos = ctx.position_ms();
                             let fade = last_fade_ms as f64;
-                            let head = (pos as f64 / fade).min(1.0);
                             let tail = ((dur.saturating_sub(pos)) as f64 / fade).min(1.0);
-                            let gain = head.min(tail).clamp(0.0, 1.0) as f32;
+                            let gain = tail.clamp(0.0, 1.0) as f32;
                             if gain < 1.0 {
                                 for sample in samples.iter_mut() {
                                     *sample *= gain;
@@ -652,6 +748,29 @@ fn audio_thread(
 
             while let Ok(result) = open_rx.try_recv() {
                 apply_open_result(result, &state, &ctx, &event_tx, &playing, &open_gen);
+            }
+
+            // Mezcla solapada: al entrar en los últimos `crossfade_ms` de la
+            // pista, la siguiente empieza a sonar por debajo.
+            if playing.load(Ordering::Acquire) {
+                let fade_ms = state.config.read().crossfade_ms;
+                let dur = *state.duration_ms.read();
+                let start = {
+                    let c = ctx.lock();
+                    fade_ms > 0
+                        && !c.paused
+                        && c.tail.is_none()
+                        && !c.reverse
+                        && !c.mem
+                        && c.decoder.is_some()
+                        && dur > (fade_ms as u64) * 2
+                        && c.position_ms() + fade_ms as u64 >= dur
+                        && has_next_track(&state)
+                };
+                if start {
+                    ctx.lock().begin_crossfade(fade_ms);
+                    advance_track(&state, &ctx, &event_tx, &playing, &open_tx, &open_gen, 1);
+                }
             }
 
             if playing.load(Ordering::Acquire) {
@@ -734,6 +853,7 @@ fn handle_command(
         PlayerCommand::Stop => {
             {
                 let mut ctx = ctx.lock();
+                ctx.cancel_crossfade();
                 ctx.decoder = None;
                 ctx.paused = false;
                 ctx.reverse = false;
@@ -751,6 +871,7 @@ fn handle_command(
         }
         PlayerCommand::SeekMs(ms) => {
             let ms = ms.max(0) as u64;
+            ctx.lock().cancel_crossfade();
             let _ = ctx.lock().seek_ms(ms);
             *state.position_ms.write() = ms;
         }
@@ -773,6 +894,7 @@ fn handle_command(
             let _ = event_tx.send(PlaybackEvent::StateChanged(PlaybackState::Paused));
         }
         PlayerCommand::LoadTrack(location) => {
+            ctx.lock().cancel_crossfade();
             let reverse = ctx.lock().reverse_requested;
             start_open(state, open_tx, open_gen, location, reverse);
             ctx.lock().paused = false;
@@ -781,6 +903,7 @@ fn handle_command(
             let _ = event_tx.send(PlaybackEvent::StateChanged(PlaybackState::Playing));
         }
         PlayerCommand::Next => {
+            ctx.lock().cancel_crossfade();
             advance_track(state, ctx, event_tx, playing, open_tx, open_gen, 1);
         }
         PlayerCommand::SetPlaybackRate(rate) => {
@@ -826,6 +949,7 @@ fn handle_command(
             state.config.write().crossfade_ms = ms;
         }
         PlayerCommand::Previous => {
+            ctx.lock().cancel_crossfade();
             if ctx.lock().position_ms() > 3000 {
                 let _ = ctx.lock().seek_ms(0);
             } else {
@@ -957,6 +1081,19 @@ fn apply_open_result(
     }
 }
 
+/// Hay pista siguiente para solapar (sin cambiar el estado de la lista).
+fn has_next_track(state: &Arc<PlayerStateMachine>) -> bool {
+    let repeat = *state.repeat.read();
+    if repeat != RepeatMode::Off {
+        return true;
+    }
+    let pl = state.playlist.read();
+    if pl.shuffle() {
+        return pl.len() > 1;
+    }
+    pl.current_index().is_some_and(|i| i + 1 < pl.len())
+}
+
 fn advance_track(
     state: &Arc<PlayerStateMachine>,
     ctx: &Arc<Mutex<PlaybackContext>>,
@@ -1009,6 +1146,55 @@ mod tests {
             channels: 1,
         });
         ctx
+    }
+
+    /// Pista en memoria hacia delante con un valor constante.
+    fn constant_ctx(value: f32, frames: usize) -> PlaybackContext {
+        let forward = vec![value; frames];
+        let mut ctx = PlaybackContext::new();
+        ctx.set_output_format(1000, 1);
+        ctx.install_reversed(ReversedPcm {
+            pcm: reverse_interleaved_frames(&forward, 1),
+            rate: 1000,
+            channels: 1,
+        });
+        ctx.reverse = false;
+        ctx.continue_at_ms(0);
+        ctx
+    }
+
+    #[test]
+    fn crossfade_overlaps_both_tracks_without_gaps() {
+        // Pista A (valor 1.0) a 1.5 s del final; mezcla de 500 ms.
+        let mut ctx = constant_ctx(1.0, 3000);
+        ctx.continue_at_ms(1000);
+        ctx.begin_crossfade(500);
+        // Mientras se abre la siguiente, A sigue sonando (sin silencio).
+        let opening = ctx.read_mixed_frames(50);
+        assert!(opening.iter().all(|v| *v > 0.9), "hueco al abrir: {:?}", &opening[..5]);
+        // Llega B (valor 0.5) y entra subiendo.
+        let b = constant_ctx(0.5, 3000);
+        let PlaybackContext { pcm_buffer, reverse_total_frames, .. } = b;
+        ctx.pcm_buffer = pcm_buffer;
+        ctx.reverse_total_frames = reverse_total_frames;
+        ctx.mem = true;
+        ctx.reverse = false;
+        ctx.position_samples = 0;
+        ctx.converter.configure(1000, 1, 1000, 1);
+        let mut min_level = f32::MAX;
+        for _ in 0..12 {
+            let chunk = ctx.read_mixed_frames(50);
+            assert_eq!(chunk.len(), 50);
+            for v in chunk {
+                min_level = min_level.min(v);
+            }
+        }
+        // Potencia constante: nunca baja a silencio durante la mezcla.
+        assert!(min_level > 0.45, "bajón en la mezcla: {min_level}");
+        assert!(ctx.tail.is_none(), "la saliente termina al acabar el fundido");
+        assert!(ctx.fade_in.is_none());
+        let after = ctx.read_mixed_frames(20);
+        assert!(after.iter().all(|v| (*v - 0.5).abs() < 1e-6), "{after:?}");
     }
 
     #[test]
