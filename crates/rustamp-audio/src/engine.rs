@@ -129,6 +129,56 @@ impl AudioEngine {
     }
 }
 
+/// Pista completa decodificada e invertida frame a frame (reproducción hacia
+/// atrás). Se prepara en el hilo de apertura, fuera del mutex de reproducción,
+/// para que el callback de audio no se bloquee mientras se decodifica.
+struct ReversedPcm {
+    pcm: Vec<f32>,
+    rate: u32,
+    channels: usize,
+}
+
+fn decode_reversed(decoder: &mut AudioDecoder) -> ReversedPcm {
+    let mut all: Vec<f32> = Vec::new();
+    let mut rate = decoder.spec.rate;
+    let mut ch = decoder.spec.channels.count().max(1);
+    while let Ok(Some(buf)) = decoder.next_buffer() {
+        let spec = *buf.spec();
+        if spec.rate != 0 {
+            rate = spec.rate;
+        }
+        ch = spec.channels.count().max(1);
+        let interleaved = buffer_to_interleaved_f32(&buf);
+        if !interleaved.is_empty() {
+            all.extend_from_slice(&interleaved);
+        }
+    }
+    ReversedPcm {
+        pcm: reverse_interleaved_frames(&all, ch),
+        rate,
+        channels: ch,
+    }
+}
+
+/// Invierte el orden de los frames de un PCM intercalado de `channels` canales.
+fn reverse_interleaved_frames(pcm: &[f32], channels: usize) -> Vec<f32> {
+    let frame = channels.max(1);
+    let total_frames = pcm.len() / frame;
+    let mut reversed = Vec::with_capacity(total_frames * frame);
+    for i in (0..total_frames).rev() {
+        let start = i * frame;
+        reversed.extend_from_slice(&pcm[start..start + frame]);
+    }
+    reversed
+}
+
+/// En reversa el buffer invertido se lee de 0 a `total_frames`, pero la
+/// posición que ve el usuario sigue siendo la de la pista (hacia delante).
+/// Frame del buffer invertido que corresponde a la posición `forward_frame`.
+fn reverse_offset_for_position(total_frames: u64, forward_frame: u64) -> u64 {
+    total_frames - forward_frame.min(total_frames)
+}
+
 struct PlaybackContext {
     decoder: Option<AudioDecoder>,
     position_samples: u64,
@@ -141,8 +191,17 @@ struct PlaybackContext {
     read_offset: usize,
     eof: bool,
     converter: OutputConverter,
-    /// Reverse playback: the whole track is decoded and reversed in memory.
+    /// El buffer actual es la pista entera invertida (reproducción hacia atrás).
+    /// `position_samples` sigue midiendo la posición en la pista hacia delante
+    /// y baja a medida que se reproduce.
     reverse: bool,
+    /// Modo pedido por el usuario; se aplica al instalar la siguiente apertura.
+    reverse_requested: bool,
+    /// Frames de la pista invertida (solo en reversa).
+    reverse_total_frames: u64,
+    /// Apertura (gen) que debe conservar la posición actual al instalarse
+    /// (cambio de sentido a mitad de pista).
+    keep_position_gen: Option<u64>,
 }
 
 impl PlaybackContext {
@@ -160,6 +219,9 @@ impl PlaybackContext {
             eof: false,
             converter: OutputConverter::new(),
             reverse: false,
+            reverse_requested: false,
+            reverse_total_frames: 0,
+            keep_position_gen: None,
         }
     }
 
@@ -181,9 +243,19 @@ impl PlaybackContext {
         self.position_samples * 1000 / self.sample_rate as u64
     }
 
+    /// Hay una pista cargada (decodificador o buffer invertido).
+    fn is_loaded(&self) -> bool {
+        self.decoder.is_some() || (self.reverse && !self.pcm_buffer.is_empty())
+    }
+
     /// Install an already-opened decoder. Opening remote media must happen
     /// *outside* the playback mutex so the cpal callback never blocks on network.
-    fn install_decoder(&mut self, decoder: AudioDecoder, title: String) -> (u64, String) {
+    fn install_decoder(
+        &mut self,
+        decoder: AudioDecoder,
+        title: String,
+        reversed: Option<ReversedPcm>,
+    ) -> (u64, String) {
         let duration_ms = decoder.duration_ms;
         let sample_rate = decoder.spec.rate;
         let channels = decoder.spec.channels.count().max(1);
@@ -200,63 +272,50 @@ impl PlaybackContext {
             self.output_rate.max(1),
             self.output_channels.max(1),
         );
-        if self.reverse {
-            // Decodificar toda la pista y voltearla frame a frame: la
-            // reproducción hacia atrás no es streaming con seek, se materializa.
-            let mut decoder = decoder;
-            let mut all: Vec<f32> = Vec::new();
-            let mut rate = sample_rate;
-            let mut ch = channels;
-            loop {
-                match decoder.next_buffer() {
-                    Ok(Some(buf)) => {
-                        let spec = *buf.spec();
-                        if spec.rate != 0 {
-                            rate = spec.rate;
-                        }
-                        ch = spec.channels.count().max(1);
-                        let interleaved = buffer_to_interleaved_f32(&buf);
-                        if !interleaved.is_empty() {
-                            all.extend_from_slice(&interleaved);
-                        }
-                    }
-                    _ => break,
-                }
+        match reversed {
+            Some(reversed) => {
+                self.decoder = None;
+                self.install_reversed(reversed);
             }
-            let frame = ch.max(1);
-            let total_frames = all.len() / frame;
-            let mut reversed = Vec::with_capacity(total_frames * frame);
-            for i in (0..total_frames).rev() {
-                let start = i * frame;
-                reversed.extend_from_slice(&all[start..start + frame]);
+            None => {
+                self.reverse = false;
+                self.reverse_total_frames = 0;
+                self.decoder = Some(decoder);
             }
-            self.sample_rate = rate;
-            self.channels = ch;
-            self.pcm_buffer = reversed;
-            self.read_offset = 0;
-            self.eof = true;
-            self.decoder = None;
-            self.converter.configure(
-                rate.max(1),
-                ch,
-                self.output_rate.max(1),
-                self.output_channels.max(1),
-            );
-            self.converter.reset();
-        } else {
-            self.decoder = Some(decoder);
         }
         (duration_ms, title)
     }
 
+    /// Carga la pista invertida. Empieza al final de la pista (posición =
+    /// duración) y la posición baja a medida que suena.
+    fn install_reversed(&mut self, reversed: ReversedPcm) {
+        let ch = reversed.channels.max(1);
+        self.sample_rate = reversed.rate.max(1);
+        self.channels = ch;
+        self.reverse_total_frames = (reversed.pcm.len() / ch) as u64;
+        self.pcm_buffer = reversed.pcm;
+        self.read_offset = 0;
+        self.position_samples = self.reverse_total_frames;
+        self.eof = true;
+        self.reverse = true;
+        self.converter.configure(
+            self.sample_rate,
+            ch,
+            self.output_rate.max(1),
+            self.output_channels.max(1),
+        );
+        self.converter.reset();
+    }
+
     fn seek_ms(&mut self, ms: u64) -> Result<(), String> {
         if self.reverse {
-            // El buffer invertido ES la pista: el seek se mide sobre él.
+            // `ms` es la posición en la pista (hacia delante); en el buffer
+            // invertido corresponde a `total - pos`.
             let frame = self.channels.max(1);
-            let total_frames = self.pcm_buffer.len() / frame;
-            let target = (ms * self.sample_rate as u64 / 1000).min(total_frames as u64);
+            let total = self.reverse_total_frames;
+            let target = (ms * self.sample_rate as u64 / 1000).min(total);
             self.position_samples = target;
-            self.read_offset = target as usize * frame;
+            self.read_offset = reverse_offset_for_position(total, target) as usize * frame;
             self.converter.reset();
             return Ok(());
         }
@@ -336,12 +395,18 @@ impl PlaybackContext {
         let take = available.min(needed);
         let slice = self.pcm_buffer[self.read_offset..self.read_offset + take].to_vec();
         self.read_offset += take;
-        if self.read_offset > self.pcm_buffer.len() / 2 {
-            self.pcm_buffer.drain(..self.read_offset);
-            self.read_offset = 0;
-        }
         let frames_read = take / self.channels.max(1);
-        self.position_samples += frames_read as u64;
+        if self.reverse {
+            // El buffer invertido es la pista entera: no se descarta lo leído
+            // (hace falta para hacer seek) y la posición retrocede.
+            self.position_samples = self.position_samples.saturating_sub(frames_read as u64);
+        } else {
+            if self.read_offset > self.pcm_buffer.len() / 2 {
+                self.pcm_buffer.drain(..self.read_offset);
+                self.read_offset = 0;
+            }
+            self.position_samples += frames_read as u64;
+        }
         slice
     }
 
@@ -379,6 +444,7 @@ enum OpenResult {
         location: MediaLocation,
         decoder: AudioDecoder,
         title: String,
+        reversed: Option<ReversedPcm>,
     },
     Err {
         gen: u64,
@@ -539,7 +605,7 @@ fn audio_thread(
                 let at_end = ctx.lock().at_track_end();
                 if at_end {
                     ctx.lock().eof = false;
-                    advance_track(&state, &event_tx, &playing, &open_tx, &open_gen, 1);
+                    advance_track(&state, &ctx, &event_tx, &playing, &open_tx, &open_gen, 1);
                 }
             }
 
@@ -590,11 +656,14 @@ fn handle_command(
 ) {
     match cmd {
         PlayerCommand::Play => {
-            let need_load = ctx.lock().decoder.is_none();
+            let (need_load, reverse) = {
+                let c = ctx.lock();
+                (!c.is_loaded(), c.reverse_requested)
+            };
             if need_load {
                 if let Some(idx) = state.playlist.read().current_index() {
                     if let Some(entry) = state.playlist.read().entries().get(idx).cloned() {
-                        start_open(state, open_tx, open_gen, entry.location);
+                        start_open(state, open_tx, open_gen, entry.location, reverse);
                     }
                 }
             }
@@ -614,6 +683,8 @@ fn handle_command(
                 let mut ctx = ctx.lock();
                 ctx.decoder = None;
                 ctx.paused = false;
+                ctx.reverse = false;
+                ctx.keep_position_gen = None;
                 ctx.pcm_buffer.clear();
                 ctx.read_offset = 0;
                 ctx.eof = false;
@@ -635,14 +706,15 @@ fn handle_command(
             *state.position_ms.write() = new_pos;
         }
         PlayerCommand::LoadTrack(location) => {
-            start_open(state, open_tx, open_gen, location);
+            let reverse = ctx.lock().reverse_requested;
+            start_open(state, open_tx, open_gen, location, reverse);
             ctx.lock().paused = false;
             playing.store(true, Ordering::Release);
             *state.playback_state.write() = PlaybackState::Playing;
             let _ = event_tx.send(PlaybackEvent::StateChanged(PlaybackState::Playing));
         }
         PlayerCommand::Next => {
-            advance_track(state, event_tx, playing, open_tx, open_gen, 1);
+            advance_track(state, ctx, event_tx, playing, open_tx, open_gen, 1);
         }
         PlayerCommand::SetPlaybackRate(rate) => {
             ctx.lock().converter.set_rate(rate);
@@ -657,9 +729,18 @@ fn handle_command(
                         .map(|entry| entry.location.clone())
                 })
             };
-            ctx.lock().reverse = on;
-            if let Some(location) = location {
-                start_open(state, open_tx, open_gen, location);
+            let reload = {
+                let mut c = ctx.lock();
+                c.reverse_requested = on;
+                // Solo se reabre si hay una pista sonando/pausada y el modo cambia;
+                // con el reproductor parado se aplica en el próximo Play.
+                c.is_loaded() && c.reverse != on
+            };
+            if let (true, Some(location)) = (reload, location) {
+                // La pista actual sigue sonando hasta que la nueva esté lista;
+                // al instalarla se conserva la posición en ese momento.
+                let gen = start_open(state, open_tx, open_gen, location, on);
+                ctx.lock().keep_position_gen = Some(gen);
             }
         }
         PlayerCommand::SetPitchLock(enabled) => {
@@ -675,7 +756,7 @@ fn handle_command(
             if ctx.lock().position_ms() > 3000 {
                 let _ = ctx.lock().seek_ms(0);
             } else {
-                advance_track(state, event_tx, playing, open_tx, open_gen, -1);
+                advance_track(state, ctx, event_tx, playing, open_tx, open_gen, -1);
             }
         }
         _ => {}
@@ -687,7 +768,8 @@ fn start_open(
     open_tx: &Sender<OpenResult>,
     open_gen: &Arc<AtomicU64>,
     location: MediaLocation,
-) {
+    reverse: bool,
+) -> u64 {
     let gen = open_gen.fetch_add(1, Ordering::AcqRel) + 1;
     let open_tx = open_tx.clone();
     let state = Arc::clone(state);
@@ -712,12 +794,14 @@ fn start_open(
                     .to_string(),
             });
             match AudioDecoder::open(location.clone()) {
-                Ok(decoder) => {
+                Ok(mut decoder) => {
+                    let reversed = reverse.then(|| decode_reversed(&mut decoder));
                     let _ = open_tx.send(OpenResult::Ok {
                         gen,
                         location,
                         decoder,
                         title: title_fallback,
+                        reversed,
                     });
                 }
                 Err(e) => {
@@ -729,6 +813,7 @@ fn start_open(
             }
         })
         .expect("spawn decode-open thread");
+    gen
 }
 
 fn apply_open_result(
@@ -746,11 +831,26 @@ fn apply_open_result(
             location,
             decoder,
             title,
+            reversed,
         } => {
             if gen != current {
                 return; // superseded
             }
-            let (duration_ms, title) = ctx.lock().install_decoder(decoder, title);
+            let (duration_ms, title) = {
+                let mut c = ctx.lock();
+                let keep = c.keep_position_gen == Some(gen);
+                let prev_ms = c.position_ms();
+                c.keep_position_gen = None;
+                let result = c.install_decoder(decoder, title, reversed);
+                if keep {
+                    // Cambio de sentido: seguir desde donde estaba.
+                    let _ = c.seek_ms(prev_ms);
+                    *state.position_ms.write() = prev_ms;
+                } else {
+                    *state.position_ms.write() = c.position_ms();
+                }
+                result
+            };
             *state.duration_ms.write() = duration_ms;
             *state.current_location.write() = Some(location.clone());
             let index = state.playlist.read().current_index().unwrap_or(0);
@@ -779,6 +879,7 @@ fn apply_open_result(
 
 fn advance_track(
     state: &Arc<PlayerStateMachine>,
+    ctx: &Arc<Mutex<PlaybackContext>>,
     event_tx: &Sender<PlaybackEvent>,
     playing: &Arc<AtomicBool>,
     open_tx: &Sender<OpenResult>,
@@ -802,12 +903,82 @@ fn advance_track(
     if let Some(idx) = next_idx {
         state.playlist.write().set_current(idx);
         if let Some(entry) = state.playlist.read().entries().get(idx).cloned() {
-            start_open(state, open_tx, open_gen, entry.location);
+            let reverse = ctx.lock().reverse_requested;
+            start_open(state, open_tx, open_gen, entry.location, reverse);
             playing.store(true, Ordering::Release);
         }
     } else {
         playing.store(false, Ordering::Release);
         *state.playback_state.write() = PlaybackState::Stopped;
         let _ = event_tx.send(PlaybackEvent::StateChanged(PlaybackState::Stopped));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pista sintética: 1000 frames mono a 1000 Hz (1 s); el valor de cada
+    /// frame es su índice en la pista hacia delante.
+    fn reversed_ctx() -> PlaybackContext {
+        let forward: Vec<f32> = (0..1000).map(|i| i as f32).collect();
+        let mut ctx = PlaybackContext::new();
+        ctx.install_reversed(ReversedPcm {
+            pcm: reverse_interleaved_frames(&forward, 1),
+            rate: 1000,
+            channels: 1,
+        });
+        ctx
+    }
+
+    #[test]
+    fn reverse_offset_maps_forward_position() {
+        assert_eq!(reverse_offset_for_position(1000, 0), 1000);
+        assert_eq!(reverse_offset_for_position(1000, 1000), 0);
+        assert_eq!(reverse_offset_for_position(1000, 250), 750);
+        // Fuera de rango: se recorta al principio del buffer.
+        assert_eq!(reverse_offset_for_position(1000, 5000), 0);
+    }
+
+    #[test]
+    fn reversed_track_starts_at_the_end_and_position_goes_down() {
+        let mut ctx = reversed_ctx();
+        assert_eq!(ctx.position_ms(), 1000);
+        let read = ctx.read_source_frames(100);
+        assert_eq!(read.first(), Some(&999.0));
+        assert_eq!(read.last(), Some(&900.0));
+        assert_eq!(ctx.position_ms(), 900);
+    }
+
+    #[test]
+    fn seek_in_reverse_continues_backward_from_that_point() {
+        let mut ctx = reversed_ctx();
+        ctx.seek_ms(250).unwrap();
+        assert_eq!(ctx.position_ms(), 250);
+        let read = ctx.read_source_frames(10);
+        // Desde 250 ms hacia atrás: frames 249, 248, … 240.
+        assert_eq!(read.first(), Some(&249.0));
+        assert_eq!(read.last(), Some(&240.0));
+        assert_eq!(ctx.position_ms(), 240);
+    }
+
+    #[test]
+    fn reverse_buffer_is_kept_so_seeking_back_still_works() {
+        let mut ctx = reversed_ctx();
+        // Leer más de la mitad no debe descartar el buffer invertido.
+        ctx.read_source_frames(800);
+        assert_eq!(ctx.position_ms(), 200);
+        ctx.seek_ms(900).unwrap();
+        let read = ctx.read_source_frames(1);
+        assert_eq!(read, vec![899.0]);
+    }
+
+    #[test]
+    fn reverse_reaches_the_start_and_ends() {
+        let mut ctx = reversed_ctx();
+        ctx.read_source_frames(1000);
+        assert_eq!(ctx.position_ms(), 0);
+        assert!(ctx.read_source_frames(10).is_empty());
+        assert_eq!(ctx.position_ms(), 0);
     }
 }
