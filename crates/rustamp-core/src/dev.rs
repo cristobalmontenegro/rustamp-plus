@@ -106,6 +106,8 @@ pub enum DevCommand {
     RunPlaylistAnalysis,
     /// Dev/testing: pulsar "Cancel" en las barras de progreso.
     CancelProgress,
+    /// Dev/testing: abrir el diálogo URL, escribir `url` y pulsar Add.
+    SubmitUrlDialog { url: String },
     /// Dev/testing: clic en el menú de presets del EQ (coordenadas del menú).
     PresetClick { x: i32, y: i32 },
     /// Dev/testing: escribir en el menú de presets (`key`: enter/escape/backspace).

@@ -361,3 +361,113 @@ mod tests {
         assert_eq!(urls, vec!["https://open.spotify.com/track/abc123"]);
     }
 }
+
+/// ¿Es un enlace que sabe bajar spotdl (Spotify o YouTube)?
+pub fn is_download_url(url: &str) -> bool {
+    let u = url.trim().to_ascii_lowercase();
+    [
+        "open.spotify.com/",
+        "spotify:",
+        "youtube.com/",
+        "youtu.be/",
+        "music.youtube.com/",
+    ]
+    .iter()
+    .any(|p| u.contains(p))
+}
+
+/// Resultado de una descarga desde la interfaz gráfica.
+pub struct GuiDownload {
+    /// Archivos de audio nuevos en la carpeta.
+    pub new_files: Vec<PathBuf>,
+    /// Canciones que no se pudieron bajar.
+    pub failed: usize,
+}
+
+/// Descarga sin consola (para la app): spotdl con su salida descartada,
+/// reintento de los fallos con 1 hilo, cancelable con `ctx.progress`.
+/// Devuelve los archivos nuevos para añadirlos a la lista.
+pub fn run_gui(ctx: &Ctx, url: &str, dir: &Path) -> Result<GuiDownload> {
+    deps::require("spotdl")?;
+    config::ensure_dir(dir)?;
+    let before: std::collections::HashSet<PathBuf> =
+        util::collect_mp3s(dir, false).into_iter().collect();
+    ctx.progress.stage("Descargando", 0);
+    let errors_path = temp_errors_path();
+    let _ = fs::write(&errors_path, b"");
+    let ok = run_spotdl_quiet(ctx, dir, &[url.trim().to_string()], &errors_path, 4)?;
+    let mut failed = failed_track_urls(&errors_path);
+    if !failed.is_empty() {
+        ctx.progress.stage("Reintentando", 0);
+        fs::write(&errors_path, b"")?;
+        let _ = run_spotdl_quiet(ctx, dir, &failed, &errors_path, 1)?;
+        failed = failed_track_urls(&errors_path);
+    }
+    let _ = fs::remove_file(&errors_path);
+    let mut new_files: Vec<PathBuf> = util::collect_mp3s(dir, false)
+        .into_iter()
+        .filter(|p| !before.contains(p))
+        .collect();
+    new_files.sort();
+    if !ok && new_files.is_empty() {
+        bail!("spotdl terminó con error (¿Rate Limit? configura credenciales de Spotify)");
+    }
+    Ok(GuiDownload {
+        new_files,
+        failed: failed.len(),
+    })
+}
+
+fn run_spotdl_quiet(
+    ctx: &Ctx,
+    dir: &Path,
+    urls: &[String],
+    errors_path: &Path,
+    threads: u8,
+) -> Result<bool> {
+    let mut command = Command::new("spotdl");
+    command
+        .current_dir(dir)
+        .arg("download")
+        .args(urls)
+        .arg("--save-errors")
+        .arg(errors_path)
+        .arg("--threads")
+        .arg(threads.to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    config::apply_spotify_env(&mut command);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command.spawn().context("no se pudo ejecutar spotdl")?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status.success());
+        }
+        if ctx.progress.is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_file(errors_path);
+            bail!("cancelado");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+#[cfg(test)]
+mod gui_tests {
+    use super::is_download_url;
+
+    #[test]
+    fn detects_download_urls() {
+        assert!(is_download_url("https://open.spotify.com/track/abc"));
+        assert!(is_download_url("https://www.youtube.com/watch?v=x"));
+        assert!(is_download_url("https://youtu.be/x"));
+        assert!(!is_download_url("https://drive.google.com/drive/folders/x"));
+        assert!(!is_download_url("https://example.com/song.mp3"));
+    }
+}

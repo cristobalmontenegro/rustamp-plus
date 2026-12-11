@@ -381,6 +381,8 @@ pub struct RustampApp {
     tools_running: bool,
     /// Resultado de la acción de biblioteca en curso.
     tools_result_rx: Option<Receiver<Result<String, String>>>,
+    /// Descarga con spotdl en curso (archivos nuevos, fallidas).
+    download_rx: Option<Receiver<Result<(Vec<PathBuf>, usize), String>>>,
     /// Carpeta elegida para las acciones de biblioteca.
     pending_tools_folder_rx: Option<Receiver<Option<PathBuf>>>,
 }
@@ -492,6 +494,7 @@ impl RustampApp {
             tools_output: "Ready".into(),
             tools_running: false,
             tools_result_rx: None,
+            download_rx: None,
             pending_tools_folder_rx: None,
         };
         app.apply_session(SessionState::load());
@@ -779,6 +782,7 @@ impl RustampApp {
             || self.pending_folder_rx.is_some()
             || self.pending_download_rx.is_some()
             || self.pending_download_result_rx.is_some()
+            || self.download_rx.is_some()
             || self.pending_folder_scan_rx.is_some()
             || self.pending_drop_scan_rx.is_some()
             || self.pending_url_load_rx.is_some()
@@ -1856,7 +1860,7 @@ impl RustampApp {
                     if *loading {
                         "Listing Drive folder..."
                     } else {
-                        "Add Google Drive URL"
+                        "Add URL (Drive, or Spotify/YouTube to download)"
                     },
                     style.accent,
                     scale,
@@ -2343,6 +2347,64 @@ impl RustampApp {
         }
     }
 
+    /// Enlace de Spotify/YouTube: se baja con spotdl a la carpeta de la
+    /// biblioteca (Tools) y lo nuevo se añade a la lista. El avance y el
+    /// botón Cancel salen en la franja de abajo de la Playlist.
+    fn start_spotdl_download(&mut self, url: String) {
+        if self.download_rx.is_some() || self.batch_progress.is_some() {
+            self.status_message = "Ya hay una tarea en curso (espera o cancela)".into();
+            self.dirty_main = true;
+            return;
+        }
+        self.playlist_overlay = PlaylistOverlay::None;
+        let dir = self.tools_root.clone();
+        let progress = rustamp_tools::commands::Progress::default();
+        self.batch_progress = Some(progress.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.download_rx = Some(rx);
+        self.status_message = format!("Descargando en {}…", dir.display());
+        self.dirty_main = true;
+        self.mark_playlist_dirty();
+        std::thread::spawn(move || {
+            let ctx = rustamp_tools::commands::Ctx {
+                root: dir.clone(),
+                dry_run: false,
+                yes: true,
+                recursive: false,
+                progress,
+            };
+            let result = rustamp_tools::commands::download::run_gui(&ctx, &url, &dir)
+                .map(|d| (d.new_files, d.failed))
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(result);
+        });
+    }
+
+    fn poll_spotdl_download(&mut self) {
+        let Some(rx) = &self.download_rx else {
+            return;
+        };
+        let Ok(result) = rx.try_recv() else {
+            return;
+        };
+        self.download_rx = None;
+        self.batch_progress = None;
+        self.status_message = match result {
+            Ok((files, failed)) => {
+                let n = self.add_dropped_paths(files);
+                if failed > 0 {
+                    format!("Descarga: {n} pista(s) nuevas, {failed} fallaron")
+                } else {
+                    format!("Descarga completada: {n} pista(s) nuevas")
+                }
+            }
+            Err(e) if e.contains("cancelado") => "Descarga cancelada".into(),
+            Err(e) => format!("Descarga falló: {e}"),
+        };
+        self.dirty_main = true;
+        self.mark_playlist_dirty();
+    }
+
     fn paste_into_url_input(&mut self) {
         if !matches!(
             self.playlist_overlay,
@@ -2385,6 +2447,10 @@ impl RustampApp {
             self.status_message = "URL is empty — click Paste or type a link".into();
             self.dirty_main = true;
             self.dirty_playlist = true;
+            return;
+        }
+        if rustamp_tools::commands::download::is_download_url(&url) {
+            self.start_spotdl_download(url);
             return;
         }
         if let PlaylistOverlay::UrlInput { loading, .. } = &mut self.playlist_overlay {
@@ -3083,6 +3149,14 @@ impl RustampApp {
             }
             DevCommand::RunPlaylistAnalysis => {
                 self.run_playlist_analysis();
+                DevResponse::ok(self.status_message.clone())
+            }
+            DevCommand::SubmitUrlDialog { url } => {
+                self.open_url_dialog();
+                if let PlaylistOverlay::UrlInput { buffer, .. } = &mut self.playlist_overlay {
+                    *buffer = url;
+                }
+                self.submit_url_input();
                 DevResponse::ok(self.status_message.clone())
             }
             DevCommand::CancelProgress => {
@@ -4778,6 +4852,7 @@ impl RustampApp {
     fn poll_audio(&mut self) {
         self.poll_analysis_result();
         self.poll_tools_result();
+        self.poll_spotdl_download();
         self.poll_tools_folder();
         self.poll_batch_analysis();
         // Coalesce: many PositionMs/Spectrum may be queued; keep only latest.
