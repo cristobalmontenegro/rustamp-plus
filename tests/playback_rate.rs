@@ -112,3 +112,67 @@ fn extreme_rates_stay_stable() {
         }
     }
 }
+
+/// Simula el callback de audio del motor: pide `frames` de salida y va
+/// leyendo origen (un seno de 440 Hz) hasta tenerlos, como `read_output_frames`.
+fn simulate_callback(
+    converter: &mut OutputConverter,
+    src_pos: &mut usize,
+    frames: usize,
+) -> Vec<f32> {
+    let needed = frames * 2;
+    for _ in 0..64 {
+        if converter.available() >= needed {
+            break;
+        }
+        let have = converter.available() / 2;
+        let want = converter.src_frames_wanted(frames - have);
+        let src: Vec<f32> = (*src_pos..*src_pos + want)
+            .flat_map(|i| {
+                let v = (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5;
+                [v, v]
+            })
+            .collect();
+        *src_pos += want;
+        converter.push_src(&src);
+    }
+    converter.take(needed)
+}
+
+/// Cambiar la velocidad muchas veces seguidas (como al mantener +/− pulsado)
+/// no debe dejar el buffer sin audio ni producir saltos bruscos: antes cada
+/// cambio reconstruía el resampler y vaciaba los buffers.
+#[test]
+fn rapid_rate_changes_do_not_cut_or_click() {
+    for &pitch_lock in &[false, true] {
+        let mut converter = OutputConverter::new();
+        converter.configure(48_000, 2, 48_000, 2);
+        converter.set_pitch_lock(pitch_lock);
+        let mut src_pos = 0usize;
+        // Arranque.
+        for _ in 0..20 {
+            simulate_callback(&mut converter, &mut src_pos, 512);
+        }
+        let mut prev = None::<f32>;
+        let mut rate = 1.0;
+        let mut max_jump = 0.0f32;
+        for step in 0..600 {
+            // Sube 0.01× por callback hasta 2.5× y luego baja hasta 0.3×.
+            rate = if step < 150 { rate + 0.01 } else { (rate - 0.01_f64).max(0.3) };
+            converter.set_rate(rate);
+            let out = simulate_callback(&mut converter, &mut src_pos, 512);
+            assert_eq!(out.len(), 1024, "underrun a {rate:.2}× (pitch_lock={pitch_lock})");
+            for frame in out.chunks(2) {
+                if let Some(p) = prev {
+                    max_jump = max_jump.max((frame[0] - p).abs());
+                }
+                prev = Some(frame[0]);
+            }
+        }
+        // Un seno de amplitud 0.5 a 440 Hz cambia como mucho ~0.03 por
+        // muestra a 1×; a 2.5× ~0.08. Un corte o reinicio salta mucho más.
+        // Con pitch constante el solapado de ventanas suaviza las uniones.
+        let limit = if pitch_lock { 0.35 } else { 0.15 };
+        assert!(max_jump < limit, "salto de {max_jump} (pitch_lock={pitch_lock})");
+    }
+}

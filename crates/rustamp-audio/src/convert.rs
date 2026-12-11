@@ -25,6 +25,9 @@ pub struct OutputConverter {
     kernel: RateKernel,
     /// Time-stretch stage (only used with `pitch_lock`).
     stretcher: Option<TimeStretcher>,
+    /// Etapa de velocidad tipo cinta (sin pitch lock): interpolación con
+    /// paso variable que se cambia en caliente, sin reconstruir nada.
+    varispeed: Varispeed,
     /// Remapped (dst_ch) source waiting to feed the FFT resampler.
     pending: Vec<f32>,
     pending_off: usize,
@@ -193,6 +196,11 @@ impl TimeStretcher {
         }
     }
 
+    /// Cambia el tempo en caliente (se aplica desde el próximo segmento).
+    fn set_rate(&mut self, rate: f64) {
+        self.rate = rate.clamp(MIN_RATE, MAX_RATE);
+    }
+
     fn reset(&mut self) {
         self.input.clear();
         self.input_start = 0;
@@ -201,6 +209,85 @@ impl TimeStretcher {
         self.ola.fill(0.0);
     }
 
+}
+
+/// Velocidad tipo cinta: lee la entrada con paso `step` (1.0 = normal) e
+/// interpola linealmente. El paso se acerca al objetivo con una rampa de
+/// ~30 ms, así los cambios de velocidad no producen saltos ni clics.
+struct Varispeed {
+    channels: usize,
+    step: f64,
+    target: f64,
+    /// Fracción de la distancia al objetivo que se recorre por frame.
+    alpha: f64,
+    buf: Vec<f32>,
+    /// Posición de lectura (en frames, fraccionaria) dentro de `buf`.
+    pos: f64,
+}
+
+impl Varispeed {
+    fn new(channels: usize, sample_rate: u32, rate: f64) -> Self {
+        let rate = rate.clamp(MIN_RATE, MAX_RATE);
+        Self {
+            channels: channels.max(1),
+            step: rate,
+            target: rate,
+            alpha: 1.0 / (0.03 * sample_rate.max(1) as f64),
+            buf: Vec::new(),
+            pos: 0.0,
+        }
+    }
+
+    fn set_target(&mut self, rate: f64) {
+        self.target = rate.clamp(MIN_RATE, MAX_RATE);
+    }
+
+    fn buffered_frames(&self) -> f64 {
+        (self.buf.len() / self.channels) as f64 - self.pos
+    }
+
+    /// Frames de origen que faltan para producir `out_frames` frames.
+    fn src_frames_wanted(&self, out_frames: usize) -> usize {
+        if out_frames == 0 {
+            return 0;
+        }
+        // Con el objetivo: si la rampa aún no llegó, el bucle del motor pide más.
+        let need = (out_frames as f64 * self.target).ceil() + 2.0;
+        ((need - self.buffered_frames()).ceil().max(1.0)) as usize
+    }
+
+    fn process(&mut self, src: &[f32], out: &mut Vec<f32>) {
+        let ch = self.channels;
+        self.buf.extend_from_slice(src);
+        let frames = self.buf.len() / ch;
+        while self.pos + 1.0 < frames as f64 {
+            let i = self.pos as usize;
+            let f = (self.pos - i as f64) as f32;
+            let a = i * ch;
+            let b = a + ch;
+            for c in 0..ch {
+                let x0 = self.buf[a + c];
+                let x1 = self.buf[b + c];
+                out.push(x0 + (x1 - x0) * f);
+            }
+            self.step += (self.target - self.step) * self.alpha;
+            if (self.step - self.target).abs() < 1e-9 {
+                self.step = self.target;
+            }
+            self.pos += self.step;
+        }
+        let drop = (self.pos as usize).min(frames.saturating_sub(1));
+        if drop > 0 {
+            self.buf.drain(..drop * ch);
+            self.pos -= drop as f64;
+        }
+    }
+
+    fn reset(&mut self) {
+        self.buf.clear();
+        self.pos = 0.0;
+        self.step = self.target;
+    }
 }
 
 enum RateKernel {
@@ -232,6 +319,7 @@ impl OutputConverter {
             pitch_lock: false,
             kernel: RateKernel::Identity,
             stretcher: None,
+            varispeed: Varispeed::new(1, 44_100, 1.0),
             pending: Vec::new(),
             pending_off: 0,
             leftover: Vec::new(),
@@ -240,22 +328,12 @@ impl OutputConverter {
         }
     }
 
-    /// Source rate after applying the playback rate. Con pitch constante el
-    /// tempo lo cambia el stretcher y el kernel trabaja a la frecuencia real.
+    /// Frecuencia de entrada del kernel. La velocidad la aplican antes
+    /// `varispeed` o `stretcher`, así que el kernel (src → dispositivo) no
+    /// cambia nunca al mover la velocidad: no hay que reconstruirlo ni vaciar
+    /// buffers (eso era lo que cortaba el audio en cada paso de 0.01×).
     fn effective_src_rate(&self) -> u32 {
-        let rate = if self.pitch_lock { 1.0 } else { self.rate };
-        (self.src_rate as f64 * rate).round().max(1.0) as u32
-    }
-
-    /// Reconstruye el kernel de salida (tras cambiar rate o pitch lock).
-    fn rebuild_kernel(&mut self) {
-        if self.src_rate != 0 && self.dst_rate != 0 {
-            let (src_rate, src_ch, dst_rate, dst_ch) =
-                (self.src_rate, self.src_ch, self.dst_rate, self.dst_ch);
-            // Defeat the `same_format` fast path so the kernel is rebuilt.
-            self.src_rate = 0;
-            self.configure(src_rate, src_ch, dst_rate, dst_ch);
-        }
+        self.src_rate.max(1)
     }
 
     /// Enable/disable pitch lock (tempo changes, pitch stays constant).
@@ -264,13 +342,12 @@ impl OutputConverter {
             return self.pitch_lock;
         }
         self.pitch_lock = enabled;
-        self.rebuild_kernel();
         self.stretcher = if enabled {
             TimeStretcher::new(self.rate, self.dst_ch.max(1), self.src_rate)
         } else {
             None
         };
-        self.reset_buffers();
+        self.varispeed.reset();
         self.pitch_lock
     }
 
@@ -279,16 +356,18 @@ impl OutputConverter {
         self.pitch_lock
     }
 
-    /// Set the playback rate (MIN_RATE..=MAX_RATE). Rebuilds the resampler in place.
+    /// Set the playback rate (MIN_RATE..=MAX_RATE). Se aplica en caliente:
+    /// sin reconstruir el resampler ni vaciar buffers; el paso de la etapa
+    /// de velocidad se acerca al nuevo valor en unos milisegundos.
     pub fn set_rate(&mut self, rate: f64) -> f64 {
         let rate = rate.clamp(MIN_RATE, MAX_RATE);
         if (self.rate - rate).abs() < 1e-6 {
             return self.rate;
         }
         self.rate = rate;
-        self.rebuild_kernel();
-        if self.pitch_lock {
-            self.stretcher = TimeStretcher::new(self.rate, self.dst_ch.max(1), self.src_rate);
+        self.varispeed.set_target(rate);
+        if let Some(stretcher) = self.stretcher.as_mut() {
+            stretcher.set_rate(rate);
         }
         self.rate
     }
@@ -317,6 +396,7 @@ impl OutputConverter {
         if self.pitch_lock {
             self.stretcher = TimeStretcher::new(self.rate, dst_ch, src_rate);
         }
+        self.varispeed = Varispeed::new(dst_ch, src_rate, self.rate);
         if same_format {
             match &mut self.kernel {
                 RateKernel::Identity => {}
@@ -364,6 +444,7 @@ impl OutputConverter {
         if let Some(stretcher) = self.stretcher.as_mut() {
             stretcher.reset();
         }
+        self.varispeed.reset();
         match &mut self.kernel {
             RateKernel::Identity => {}
             RateKernel::Fft { resampler, .. } => resampler.reset(),
@@ -384,15 +465,22 @@ impl OutputConverter {
         if out_frames_needed == 0 {
             return 0;
         }
-        // Con pitch bloqueado el tiempo se estira en el stretcher: el kernel
-        // trabaja a 1:1 con la fuente y el stretcher decide el ratio.
+        // Primero lo que pide el kernel (a la frecuencia de origen) y luego
+        // cuánto origen necesita la etapa de velocidad para producirlo.
+        let kernel_want = self.kernel_frames_wanted(out_frames_needed);
         if self.pitch_lock {
             if let Some(stretcher) = self.stretcher.as_ref() {
                 // Ya descuenta lo que el stretcher tiene pendiente.
-                return stretcher.src_frames_wanted(out_frames_needed);
+                return stretcher.src_frames_wanted(kernel_want);
             }
-            return out_frames_needed;
+            return kernel_want;
         }
+        self.varispeed.src_frames_wanted(kernel_want)
+    }
+
+    /// Frames (a la frecuencia de origen, tras la etapa de velocidad) que el
+    /// kernel necesita para producir `out_frames_needed` frames de salida.
+    fn kernel_frames_wanted(&self, out_frames_needed: usize) -> usize {
         match &self.kernel {
             RateKernel::Identity => out_frames_needed,
             RateKernel::Fft { resampler, .. } => resampler
@@ -419,20 +507,19 @@ impl OutputConverter {
         // Con pitch bloqueado el tiempo se estira antes de convertir:
         // el stretcher devuelve audio a la frecuencia virtual y el kernel
         // de abajo lo lleva a la del dispositivo.
-        let remapped = if self.pitch_lock && (self.rate - 1.0).abs() > 1e-9 {
-            let stretched = match self.stretcher.as_mut() {
-                Some(stretcher) => {
-                    let mut out = Vec::with_capacity(remapped.len());
-                    stretcher.process(&remapped, &mut out);
-                    out
-                }
-                None => remapped,
-            };
-            // El stretcher trabaja a src_rate; el kernel debe convertir
-            // desde esa misma frecuencia virtual hacia la del dispositivo.
-            stretched
-        } else {
-            remapped
+        // Etapa de velocidad, siempre activa (a 1.0× es transparente) para que
+        // pasar por 1.00× no cambie de camino ni pierda lo que hay en curso.
+        let remapped = match (self.pitch_lock, self.stretcher.as_mut()) {
+            (true, Some(stretcher)) => {
+                let mut out = Vec::with_capacity(remapped.len());
+                stretcher.process(&remapped, &mut out);
+                out
+            }
+            _ => {
+                let mut out = Vec::with_capacity(remapped.len() + 16);
+                self.varispeed.process(&remapped, &mut out);
+                out
+            }
         };
 
         match &mut self.kernel {
