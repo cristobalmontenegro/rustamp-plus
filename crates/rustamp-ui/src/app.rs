@@ -252,6 +252,12 @@ pub struct RustampApp {
     dirty_reverse: bool,
     dirty_mix: bool,
     settings_tab: usize,
+    /// Paneles ocultados porque la ventana principal se minimizó (con su
+    /// posición, para devolverlos al mismo sitio al restaurar).
+    minimized_panels: Option<Vec<(WinKind, Option<PhysicalPosition<i32>>)>>,
+    /// Tras un cambio de foco de la principal se vigila un rato si se
+    /// minimizó/restauró (el estado del WM llega con algo de retraso).
+    minimize_watch_until: Option<Instant>,
     /// User-resized playlist inner size (physical px), when set.
     playlist_custom_size: Option<PhysicalSize<u32>>,
     /// Overlay icons (context menu stars, etc.) — themed via tint, not unicode glyphs.
@@ -374,6 +380,8 @@ impl RustampApp {
             dirty_normalize: true,
             dirty_bpm_sync: true,
             dirty_reverse: true,
+            minimized_panels: None,
+            minimize_watch_until: None,
             dirty_mix: true,
             settings_tab: 0,
             playlist_custom_size: None,
@@ -437,6 +445,7 @@ impl RustampApp {
     /// plus makes playlist/EQ feel laggy until the mouse moves.
     fn needs_ui_tick(&self) -> bool {
         self.playback_state == PlaybackState::Playing
+            || self.minimize_watch_until.is_some_and(|t| Instant::now() < t)
             || !matches!(self.playlist_overlay, PlaylistOverlay::None)
             || self.slider_drag.is_some()
             || self.playlist_drag_from.is_some()
@@ -779,6 +788,52 @@ impl RustampApp {
         // Honor persisted windowshade on the main window.
         if kind == WinKind::Main && self.state.config.read().windowshade {
             self.set_main_windowshade(true);
+        }
+    }
+
+    /// Como en Winamp: al minimizar la ventana principal se ocultan también los
+    /// paneles abiertos (EQ, playlist…) y al restaurarla vuelven a su sitio.
+    /// Los paneles no tienen icono propio en la barra de tareas, así que sin
+    /// esto quedarían sueltos en pantalla.
+    fn sync_panels_with_main_minimized(&mut self) {
+        let main_minimized = self
+            .windows
+            .iter()
+            .find(|(_, ws)| ws.kind == WinKind::Main)
+            .and_then(|(window, ws)| ws.visible.then(|| window.is_minimized()).flatten())
+            .unwrap_or(false);
+        match (main_minimized, self.minimized_panels.is_some()) {
+            (true, false) => {
+                let mut hidden = Vec::new();
+                for (window, ws) in &self.windows {
+                    if ws.kind != WinKind::Main && ws.visible {
+                        hidden.push((ws.kind, window.outer_position().ok()));
+                        window.set_visible(false);
+                    }
+                }
+                tracing::debug!(target: "rustamp_ui", panels = hidden.len(), "main minimized: hiding panels");
+                self.minimized_panels = Some(hidden);
+            }
+            (false, true) => {
+                let hidden = self.minimized_panels.take().unwrap_or_default();
+                for (kind, pos) in hidden {
+                    if let Some((window, ws)) =
+                        self.windows.iter().find(|(_, ws)| ws.kind == kind)
+                    {
+                        if ws.visible {
+                            window.set_visible(true);
+                            if let Some(pos) = pos {
+                                window.set_outer_position(pos);
+                            }
+                        }
+                    }
+                }
+                tracing::debug!(target: "rustamp_ui", "main restored: showing panels");
+                self.dirty_main = true;
+                self.dirty_eq = true;
+                self.dirty_playlist = true;
+            }
+            _ => {}
         }
     }
 
@@ -4274,6 +4329,12 @@ impl ApplicationHandler<UiAction> for RustampApp {
                 }
                 self.request_quit(event_loop);
             }
+            WindowEvent::Focused(_) | WindowEvent::Occluded(_) => {
+                // Minimizar/restaurar la principal llega como cambio de foco o
+                // de visibilidad; el estado "minimizada" se comprueba en
+                // about_to_wait durante un momento.
+                self.minimize_watch_until = Some(Instant::now() + Duration::from_millis(1500));
+            }
             WindowEvent::Moved(pos) => {
                 let kind = self
                     .windows
@@ -4498,6 +4559,7 @@ impl ApplicationHandler<UiAction> for RustampApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.sync_panels_with_main_minimized();
         self.poll_audio();
         self.poll_file_dialogs();
         self.poll_dev_commands(event_loop);
