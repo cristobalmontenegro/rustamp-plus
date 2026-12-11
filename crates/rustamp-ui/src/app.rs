@@ -39,8 +39,22 @@ const TITLE_BAR_H: u32 = 22;
 /// Height (logical px at 100%) of the transport-icon row shown under the
 /// title bar while the main window is windowshaded ("minimized to icons").
 const SHADED_TRANSPORT_H: u32 = 26;
-/// Paso de la velocidad de reproducción con los botones +/− (0.05×).
-const SPEED_STEP: f64 = 0.05;
+/// Paso de la velocidad con los botones +/− y las teclas + / -.
+const SPEED_STEP: f64 = 0.01;
+/// Paso grande: Shift+clic en +/−, o Ctrl con las teclas + / -.
+const SPEED_STEP_FAST: f64 = 0.10;
+/// Rango de velocidad. 0× no se permite (eso es pausa).
+const SPEED_MIN: f64 = 0.10;
+const SPEED_MAX: f64 = 4.00;
+
+/// Botón +/− mantenido pulsado: repite el paso cada vez más rápido.
+#[derive(Debug, Clone, Copy)]
+struct SpeedHold {
+    dir: f64,
+    fast: bool,
+    since: Instant,
+    next: Instant,
+}
 /// Acciones de la biblioteca disponibles en la ventana Tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum LibraryAction {
@@ -255,6 +269,8 @@ pub struct RustampApp {
     /// Paneles ocultados porque la ventana principal se minimizó (con su
     /// posición, para devolverlos al mismo sitio al restaurar).
     minimized_panels: Option<Vec<(WinKind, Option<PhysicalPosition<i32>>)>>,
+    /// Repetición del botón de velocidad mientras se mantiene pulsado.
+    speed_hold: Option<SpeedHold>,
     /// Tras un cambio de foco de la principal se vigila un rato si se
     /// minimizó/restauró (el estado del WM llega con algo de retraso).
     minimize_watch_until: Option<Instant>,
@@ -381,6 +397,7 @@ impl RustampApp {
             dirty_bpm_sync: true,
             dirty_reverse: true,
             minimized_panels: None,
+            speed_hold: None,
             minimize_watch_until: None,
             dirty_mix: true,
             settings_tab: 0,
@@ -446,6 +463,7 @@ impl RustampApp {
     fn needs_ui_tick(&self) -> bool {
         self.playback_state == PlaybackState::Playing
             || self.minimize_watch_until.is_some_and(|t| Instant::now() < t)
+            || self.speed_hold.is_some()
             || !matches!(self.playlist_overlay, PlaylistOverlay::None)
             || self.slider_drag.is_some()
             || self.playlist_drag_from.is_some()
@@ -3241,16 +3259,19 @@ impl RustampApp {
             SkinButton::LibraryRescan => {
                 self.rescan_library();
             }
-            SkinButton::SpeedUp => {
-                let next = (self.playback_rate + SPEED_STEP).min(4.0);
-                self.set_playback_rate(next);
-                self.status_message = format!("Velocidad: {next:.2}×");
+            SkinButton::SpeedUp | SkinButton::SpeedDown => {
+                let dir = if button == SkinButton::SpeedUp { 1.0 } else { -1.0 };
+                let fast = self.modifiers.shift_key();
+                self.step_speed(dir, fast);
+                let now = Instant::now();
+                self.speed_hold = Some(SpeedHold {
+                    dir,
+                    fast,
+                    since: now,
+                    next: now + Duration::from_millis(400),
+                });
             }
-            SkinButton::SpeedDown => {
-                let next = (self.playback_rate - SPEED_STEP).max(0.25);
-                self.set_playback_rate(next);
-                self.status_message = format!("Velocidad: {next:.2}×");
-            }
+            SkinButton::SpeedReset => self.reset_speed(),
             SkinButton::TogglePitchLock => {
                 self.pitch_lock = !self.pitch_lock;
                 self.apply_pitch_lock();
@@ -3292,7 +3313,7 @@ impl RustampApp {
             SkinButton::ToggleReverse => self.toggle_window(WinKind::Reverse, event_loop),
             SkinButton::ToggleMixButton => self.toggle_mix_enabled(),
             SkinButton::SetSpeed(percent) => {
-                let rate = (percent as f64 / 100.0).clamp(0.5, 4.0);
+                let rate = (percent as f64 / 100.0).clamp(SPEED_MIN, SPEED_MAX);
                 self.playback_rate = rate;
                 self.audio.send(PlayerCommand::SetPlaybackRate(rate));
                 self.status_message = format!("Velocidad: {rate:.2}×");
@@ -3731,17 +3752,14 @@ impl RustampApp {
             }
         }
 
-        // Velocidad: teclas "+" / "-" (sin modificador).
+        // Velocidad: teclas "+" / "-" (paso 0.01×; con Ctrl, 0.10×).
+        // Shift no sirve aquí: en muchos teclados "+" ya lleva Shift.
         if is_char(&key, "+") {
-            let next = (self.playback_rate + SPEED_STEP).min(4.0);
-            self.set_playback_rate(next);
-            self.status_message = format!("Velocidad: {next:.2}×");
+            self.step_speed(1.0, self.modifiers.control_key());
             return;
         }
         if is_char(&key, "-") {
-            let next = (self.playback_rate - SPEED_STEP).max(0.25);
-            self.set_playback_rate(next);
-            self.status_message = format!("Velocidad: {next:.2}×");
+            self.step_speed(-1.0, self.modifiers.control_key());
             return;
         }
 
@@ -3757,9 +3775,7 @@ impl RustampApp {
             } else if is_char(&key, "t") {
                 self.toggle_window(WinKind::Tools, event_loop);
             } else if is_char(&key, "1") {
-                let next = (self.playback_rate + SPEED_STEP).min(4.0);
-                self.set_playback_rate(next);
-                self.status_message = format!("Velocidad: {next:.2}×");
+                self.step_speed(1.0, false);
             } else if is_char(&key, "2") {
                 self.toggle_window(WinKind::Analysis, event_loop);
             } else if is_char(&key, "3") {
@@ -3801,9 +3817,49 @@ impl RustampApp {
         self.audio.send(PlayerCommand::SetPitchLock(self.pitch_lock));
     }
 
+    /// Sube (`dir` = 1) o baja (`dir` = -1) la velocidad un paso.
+    fn step_speed(&mut self, dir: f64, fast: bool) {
+        let step = if fast { SPEED_STEP_FAST } else { SPEED_STEP };
+        self.set_playback_rate(self.playback_rate + dir * step);
+        self.status_message = format!("Velocidad: {:.2}×", self.playback_rate);
+    }
+
+    fn reset_speed(&mut self) {
+        self.speed_hold = None;
+        self.set_playback_rate(1.0);
+        self.status_message = "Velocidad: 1.00×".into();
+    }
+
+    /// Mientras se mantiene pulsado +/−: primer repetido a los 400 ms y luego
+    /// cada vez más rápido (120 → 60 → 30 ms).
+    fn repeat_speed_hold(&mut self) {
+        let Some(mut hold) = self.speed_hold else { return };
+        let now = Instant::now();
+        if now < hold.next {
+            return;
+        }
+        self.step_speed(hold.dir, hold.fast);
+        let held = now.duration_since(hold.since);
+        let interval = if held < Duration::from_millis(1500) {
+            120
+        } else if held < Duration::from_millis(3000) {
+            60
+        } else {
+            30
+        };
+        hold.next = now + Duration::from_millis(interval);
+        self.speed_hold = Some(hold);
+        let at_limit = (self.playback_rate <= SPEED_MIN + 1e-9 && hold.dir < 0.0)
+            || (self.playback_rate >= SPEED_MAX - 1e-9 && hold.dir > 0.0);
+        if at_limit {
+            self.speed_hold = None;
+        }
+    }
+
     /// Cambia la velocidad de reproducción y refleja el estado en la UI.
+    /// Se redondea a centésimas para que los pasos de 0.01× no acumulen error.
     fn set_playback_rate(&mut self, rate: f64) {
-        let rate = rate.clamp(0.5, 4.0);
+        let rate = ((rate * 100.0).round() / 100.0).clamp(SPEED_MIN, SPEED_MAX);
         self.playback_rate = rate;
         self.audio.send(PlayerCommand::SetPlaybackRate(rate));
         self.dirty_speed = true;
@@ -4435,6 +4491,7 @@ impl ApplicationHandler<UiAction> for RustampApp {
                         }
                         ElementState::Released => {
                             self.slider_drag = None;
+                            self.speed_hold = None;
                             self.playlist_drag_from = None;
                             // Final snap pass when the title-bar drag ends (may re-dock).
                             if let Some(drag) = self.window_drag.take() {
@@ -4459,6 +4516,20 @@ impl ApplicationHandler<UiAction> for RustampApp {
                 state: ElementState::Pressed,
                 ..
             } => {
+                // Clic derecho en − / + / valor de velocidad: volver a 1.00×.
+                let main_speed_hit = self
+                    .windows
+                    .iter()
+                    .find(|(w, _)| w.id() == window_id)
+                    .filter(|(_, ws)| ws.kind == WinKind::Main)
+                    .map(|_| self.hit_button(WinKind::Main, self.cursor.x as i32, self.cursor.y as i32));
+                if matches!(
+                    main_speed_hit,
+                    Some(SkinButton::SpeedUp | SkinButton::SpeedDown | SkinButton::SpeedReset)
+                ) {
+                    self.reset_speed();
+                    return;
+                }
                 if let Some((_, ws)) = self.windows.iter().find(|(w, _)| w.id() == window_id) {
                     if ws.kind == WinKind::Playlist {
                         let x = self.cursor.x as i32;
@@ -4560,6 +4631,7 @@ impl ApplicationHandler<UiAction> for RustampApp {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.sync_panels_with_main_minimized();
+        self.repeat_speed_hold();
         self.poll_audio();
         self.poll_file_dialogs();
         self.poll_dev_commands(event_loop);

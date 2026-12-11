@@ -602,6 +602,14 @@ impl DarkStudioTheme {
             h: sx(layout::TOOL_ROW_H, s),
             button: SkinButton::SpeedUp,
         });
+        // Valor de velocidad ("1.00×"): clic = volver a 1.00×.
+        r.push(HitRegion {
+            x: sx(layout::SPEED_LABEL_X, s),
+            y: speed_y,
+            w: sx(34, s),
+            h: sx(layout::TOOL_ROW_H, s),
+            button: SkinButton::SpeedReset,
+        });
         // Tool row: Analysis
         let tool_y = sx(layout::TOOLS_ROW_Y, s);
         let tool_h = sx(layout::TOOL_ROW_H, s);

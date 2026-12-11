@@ -74,6 +74,8 @@ pub enum SkinButton {
     SpeedUp,
     /// Decrease playback speed by one step.
     SpeedDown,
+    /// Click on the speed value: back to 1.00×.
+    SpeedReset,
     /// Toggle pitch-preserving playback (independent of speed).
     TogglePitchLock,
     /// Reverse playback toggle (button next to Play).

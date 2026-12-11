@@ -18,7 +18,7 @@ fn playback_rate_changes_effective_source_rate() {
 
     // El ratio se limita a un rango audible y seguro.
     assert!((converter.set_rate(99.0) - 4.0).abs() < 1e-9);
-    assert!((converter.set_rate(0.01) - 0.5).abs() < 1e-9);
+    assert!((converter.set_rate(0.01) - 0.10).abs() < 1e-9);
 }
 
 #[test]
@@ -79,4 +79,36 @@ fn rate_change_keeps_output_valid() {
     assert!(before.iter().all(|sample| sample.is_finite()));
     assert!(after.iter().all(|sample| sample.is_finite()));
     assert!(!after.is_empty(), "tras cambiar la velocidad debe seguir habiendo audio");
+}
+
+/// En los extremos del rango (0.10× y 4.00×), con y sin pitch constante, la
+/// salida es válida y el buffer interno no crece sin control.
+#[test]
+fn extreme_rates_stay_stable() {
+    for &pitch_lock in &[false, true] {
+        for &rate in &[0.10_f64, 4.0] {
+            let mut converter = OutputConverter::new();
+            converter.configure(44_100, 2, 48_000, 2);
+            converter.set_pitch_lock(pitch_lock);
+            assert!((converter.set_rate(rate) - rate).abs() < 1e-9);
+            let mut produced = 0usize;
+            for block in 0..200 {
+                let want = converter.src_frames_wanted(1_024);
+                assert!(want > 0 && want < 1_000_000, "src_frames_wanted={want}");
+                let src: Vec<f32> = (0..want * 2)
+                    .map(|i| ((block * 7 + i) as f32 * 0.01).sin() * 0.5)
+                    .collect();
+                converter.push_src(&src);
+                let out = converter.take(1_024 * 2);
+                assert!(out.iter().all(|s| s.is_finite()));
+                produced += out.len();
+                assert!(
+                    converter.available() < 48_000 * 2 * 4,
+                    "buffer runaway at rate {rate} (pitch_lock={pitch_lock}): {}",
+                    converter.available()
+                );
+            }
+            assert!(produced > 0, "no output at rate {rate} (pitch_lock={pitch_lock})");
+        }
+    }
 }

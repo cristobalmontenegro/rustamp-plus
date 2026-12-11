@@ -5,10 +5,7 @@
 //! device rate makes them fast and sharp. This module remaps channels and
 //! resamples so tempo and pitch stay correct.
 
-use rubato::{
-    FftFixedOut, Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType,
-    WindowFunction,
-};
+use rubato::{FftFixedOut, Resampler};
 
 const FFT_CHUNK_OUT: usize = 256;
 const FFT_SUB_CHUNKS: usize = 2;
@@ -37,101 +34,173 @@ pub struct OutputConverter {
 }
 
 
-/// Etapa de time-stretch: cambia el tempo manteniendo el tono.
+/// Velocidad mínima (0× sería pausa) y máxima de reproducción.
+pub const MIN_RATE: f64 = 0.10;
+pub const MAX_RATE: f64 = 4.0;
+
+/// Etapa de time-stretch: cambia el tempo manteniendo el tono (WSOLA).
 ///
-/// Se implementa con un resampler sinc de ratio variable (rubato
-/// `SincFixedIn`): el audio se re-muestrea a una frecuencia "virtual" y
-/// luego se vuelve a muestrear a la del dispositivo. El resultado es que la
-/// pista suena más rápido/lenta **sin** quePitch suba/baje.
+/// Se toman segmentos de `frame` muestras de la entrada, separados `rate`
+/// veces el salto de salida, y se solapan con ventana de Hann al 50 %. Cada
+/// segmento se desplaza hasta ±`tolerance` frames para que encaje en forma de
+/// onda con la continuación natural del anterior (evita el "chorus"). El tono
+/// no cambia porque las muestras no se re-muestrean, solo se reordenan.
 struct TimeStretcher {
-    /// Velocidad actual (1.0 = normal).
+    /// Velocidad (1.0 = normal; 2.0 = el doble de rápido).
     rate: f64,
-    resampler: SincFixedIn<f32>,
-    in_bufs: Vec<Vec<f32>>,
-    out_bufs: Vec<Vec<f32>>,
     channels: usize,
-    /// Frames de origen pendientes de procesar.
-    pending: Vec<f32>,
+    /// Frames por segmento (≈ 40 ms) y salto de salida (mitad).
+    frame: usize,
+    hop_out: usize,
+    tolerance: usize,
+    window: Vec<f32>,
+    /// Entrada pendiente (intercalada) y su posición absoluta en frames.
+    input: Vec<f32>,
+    input_start: u64,
+    /// Posición nominal (absoluta, en frames) del próximo segmento.
+    next_nominal: f64,
+    /// Inicio del último segmento elegido.
+    prev_start: Option<u64>,
+    /// Acumulador del solapamiento (frame * channels).
+    ola: Vec<f32>,
 }
 
 impl TimeStretcher {
-    fn new(rate: f64, channels: usize) -> Option<Self> {
+    fn new(rate: f64, channels: usize, sample_rate: u32) -> Option<Self> {
         let channels = channels.max(1);
-        let rate = rate.clamp(0.25, 4.0);
-        let parameters = SincInterpolationParameters {
-            sinc_len: 128,
-            f_cutoff: 0.92,
-            oversampling_factor: 128,
-            interpolation: SincInterpolationType::Linear,
-            window: WindowFunction::BlackmanHarris2,
-        };
-        let resampler = SincFixedIn::<f32>::new(
-            1.0,
-            4.0,
-            parameters,
-            1024,
-            channels,
-        )
-        .ok()?;
-        let in_bufs = resampler.input_buffer_allocate(true);
-        let out_bufs = resampler.output_buffer_allocate(true);
+        let rate = rate.clamp(MIN_RATE, MAX_RATE);
+        let sr = sample_rate.max(8_000) as usize;
+        let frame = ((sr as f64 * 0.04) as usize / 2 * 2).max(64);
+        let hop_out = frame / 2;
+        let tolerance = (sr as f64 * 0.010) as usize;
+        // Hann periódica: con salto frame/2 las ventanas suman exactamente 1.
+        let window = (0..frame)
+            .map(|i| {
+                let x = std::f32::consts::PI * 2.0 * i as f32 / frame as f32;
+                0.5 - 0.5 * x.cos()
+            })
+            .collect();
         Some(Self {
             rate,
-            resampler,
-            in_bufs,
-            out_bufs,
             channels,
-            pending: Vec::new(),
+            frame,
+            hop_out,
+            tolerance,
+            window,
+            input: Vec::new(),
+            input_start: 0,
+            next_nominal: 0.0,
+            prev_start: None,
+            ola: vec![0.0; frame * channels],
         })
     }
 
-    /// Frames de origen que hay que leer para producir `out_frames` finales.
+    /// Frames de origen que faltan (además de los ya pendientes) para poder
+    /// producir `out_frames` frames de salida.
     fn src_frames_wanted(&self, out_frames: usize) -> usize {
         if out_frames == 0 {
             return 0;
         }
-        // El stretcher devuelve 1/rate de frames por frame de entrada:
-        // a 2x se necesitan la mitad de frames de origen por el mismo tiempo.
-        let wanted = (out_frames as f64 * self.rate).ceil() as usize;
-        wanted.max(self.resampler.input_frames_next())
+        let segments = out_frames.div_ceil(self.hop_out).max(1) as f64;
+        let hop_in = self.hop_out as f64 * self.rate;
+        let last_nominal = self.next_nominal + (segments - 1.0) * hop_in;
+        let end_needed =
+            last_nominal.ceil() as u64 + self.tolerance as u64 + self.frame as u64;
+        let have = self.input_start + self.input_frames() as u64;
+        (end_needed.saturating_sub(have) as usize).max(1)
+    }
+
+    fn input_frames(&self) -> usize {
+        self.input.len() / self.channels
+    }
+
+    /// Suma de canales del frame absoluto `abs` (para la correlación).
+    fn mono_at(&self, abs: u64) -> f32 {
+        let i = (abs - self.input_start) as usize * self.channels;
+        self.input[i..i + self.channels].iter().sum()
+    }
+
+    /// Elige el inicio del segmento cerca de `nominal` que mejor encaja con la
+    /// continuación natural del segmento anterior.
+    fn best_start(&self, nominal: u64) -> u64 {
+        let Some(prev) = self.prev_start else {
+            return nominal;
+        };
+        let natural = prev + self.hop_out as u64;
+        let lo = nominal.saturating_sub(self.tolerance as u64).max(self.input_start);
+        let hi = nominal + self.tolerance as u64;
+        let len = self.hop_out;
+        let mut best = nominal.max(lo);
+        let mut best_score = f32::MIN;
+        let mut cand = lo;
+        while cand <= hi {
+            let mut dot = 0.0f32;
+            let mut energy = 1e-9f32;
+            let mut k = 0;
+            while k < len {
+                let a = self.mono_at(natural + k as u64);
+                let b = self.mono_at(cand + k as u64);
+                dot += a * b;
+                energy += b * b;
+                k += 2;
+            }
+            let score = dot / energy.sqrt();
+            if score > best_score {
+                best_score = score;
+                best = cand;
+            }
+            cand += 2;
+        }
+        best
     }
 
     /// Procesa el audio pendiente y deja el resultado en `out`.
     fn process(&mut self, src: &[f32], out: &mut Vec<f32>) {
-        if src.is_empty() {
-            return;
-        }
-        self.pending.extend_from_slice(src);
-        let needed = self.resampler.input_frames_next();
-        while self.pending.len() >= needed {
-            let chunk: Vec<f32> = self.pending.drain(..needed).collect();
-            for (index, buffer) in self.in_bufs.iter_mut().enumerate() {
-                let channel = index % self.channels;
-                for (frame, slot) in buffer.iter_mut().enumerate() {
-                    let position = frame * self.channels + channel;
-                    *slot = chunk.get(position).copied().unwrap_or(0.0);
+        self.input.extend_from_slice(src);
+        let ch = self.channels;
+        let hop_in = self.hop_out as f64 * self.rate;
+        loop {
+            let nominal = self.next_nominal.round() as u64;
+            let end_needed = (nominal + self.tolerance as u64 + self.frame as u64)
+                .max(self.prev_start.map_or(0, |p| p + self.hop_out as u64 * 2));
+            if end_needed > self.input_start + self.input_frames() as u64 {
+                break;
+            }
+            let start = self.best_start(nominal);
+            let offset = (start - self.input_start) as usize * ch;
+            for i in 0..self.frame {
+                let w = self.window[i];
+                for c in 0..ch {
+                    self.ola[i * ch + c] += self.input[offset + i * ch + c] * w;
                 }
             }
-            let (_, produced) = self
-                .resampler
-                .process_into_buffer(&self.in_bufs, &mut self.out_bufs, None)
-                .unwrap_or((0, 0));
-            for frame in 0..produced {
-                for channel in 0..self.channels {
-                    out.push(self.out_bufs[channel][frame]);
-                }
+            // La primera mitad ya está completa: sale y se desplaza.
+            out.extend_from_slice(&self.ola[..self.hop_out * ch]);
+            self.ola.copy_within(self.hop_out * ch.., 0);
+            let tail = self.ola.len() - self.hop_out * ch;
+            self.ola[tail..].fill(0.0);
+            self.prev_start = Some(start);
+            self.next_nominal += hop_in;
+            // Descartar la entrada que ya no se puede volver a usar.
+            let keep_from = (self.next_nominal as u64)
+                .saturating_sub(self.tolerance as u64)
+                .min(start + self.hop_out as u64);
+            if keep_from > self.input_start {
+                let drop = ((keep_from - self.input_start) as usize).min(self.input_frames());
+                self.input.drain(..drop * ch);
+                self.input_start += drop as u64;
             }
         }
     }
 
     fn reset(&mut self) {
-        self.pending.clear();
+        self.input.clear();
+        self.input_start = 0;
+        self.next_nominal = 0.0;
+        self.prev_start = None;
+        self.ola.fill(0.0);
     }
 
-    /// Frames pendientes de procesar.
-    fn pending_frames(&self) -> usize {
-        self.pending.len() / self.channels.max(1)
-    }
 }
 
 enum RateKernel {
@@ -171,9 +240,22 @@ impl OutputConverter {
         }
     }
 
-    /// Source rate after applying the playback rate.
+    /// Source rate after applying the playback rate. Con pitch constante el
+    /// tempo lo cambia el stretcher y el kernel trabaja a la frecuencia real.
     fn effective_src_rate(&self) -> u32 {
-        (self.src_rate as f64 * self.rate).round().max(1.0) as u32
+        let rate = if self.pitch_lock { 1.0 } else { self.rate };
+        (self.src_rate as f64 * rate).round().max(1.0) as u32
+    }
+
+    /// Reconstruye el kernel de salida (tras cambiar rate o pitch lock).
+    fn rebuild_kernel(&mut self) {
+        if self.src_rate != 0 && self.dst_rate != 0 {
+            let (src_rate, src_ch, dst_rate, dst_ch) =
+                (self.src_rate, self.src_ch, self.dst_rate, self.dst_ch);
+            // Defeat the `same_format` fast path so the kernel is rebuilt.
+            self.src_rate = 0;
+            self.configure(src_rate, src_ch, dst_rate, dst_ch);
+        }
     }
 
     /// Enable/disable pitch lock (tempo changes, pitch stays constant).
@@ -182,8 +264,9 @@ impl OutputConverter {
             return self.pitch_lock;
         }
         self.pitch_lock = enabled;
+        self.rebuild_kernel();
         self.stretcher = if enabled {
-            TimeStretcher::new(self.rate, self.dst_ch.max(1))
+            TimeStretcher::new(self.rate, self.dst_ch.max(1), self.src_rate)
         } else {
             None
         };
@@ -196,22 +279,16 @@ impl OutputConverter {
         self.pitch_lock
     }
 
-    /// Set the playback rate (0.5..=4.0). Rebuilds the resampler in place.
+    /// Set the playback rate (MIN_RATE..=MAX_RATE). Rebuilds the resampler in place.
     pub fn set_rate(&mut self, rate: f64) -> f64 {
-        let rate = rate.clamp(0.5, 4.0);
+        let rate = rate.clamp(MIN_RATE, MAX_RATE);
         if (self.rate - rate).abs() < 1e-6 {
             return self.rate;
         }
         self.rate = rate;
-        if self.src_rate != 0 && self.dst_rate != 0 {
-            let (src_rate, src_ch, dst_rate, dst_ch) =
-                (self.src_rate, self.src_ch, self.dst_rate, self.dst_ch);
-            // Defeat the `same_format` fast path so the kernel is rebuilt.
-            self.src_rate = 0;
-            self.configure(src_rate, src_ch, dst_rate, dst_ch);
-        }
+        self.rebuild_kernel();
         if self.pitch_lock {
-            self.stretcher = TimeStretcher::new(self.rate, self.dst_ch.max(1));
+            self.stretcher = TimeStretcher::new(self.rate, self.dst_ch.max(1), self.src_rate);
         }
         self.rate
     }
@@ -236,6 +313,10 @@ impl OutputConverter {
         self.dst_rate = dst_rate;
         self.dst_ch = dst_ch;
         self.reset_buffers();
+        // El stretcher depende de la frecuencia de origen (tamaño de segmento).
+        if self.pitch_lock {
+            self.stretcher = TimeStretcher::new(self.rate, dst_ch, src_rate);
+        }
         if same_format {
             match &mut self.kernel {
                 RateKernel::Identity => {}
@@ -307,10 +388,8 @@ impl OutputConverter {
         // trabaja a 1:1 con la fuente y el stretcher decide el ratio.
         if self.pitch_lock {
             if let Some(stretcher) = self.stretcher.as_ref() {
-                return stretcher
-                    .src_frames_wanted(out_frames_needed)
-                    .saturating_sub(stretcher.pending_frames())
-                    .max(1);
+                // Ya descuenta lo que el stretcher tiene pendiente.
+                return stretcher.src_frames_wanted(out_frames_needed);
             }
             return out_frames_needed;
         }
