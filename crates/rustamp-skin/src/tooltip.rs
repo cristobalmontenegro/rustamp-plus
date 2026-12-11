@@ -42,7 +42,7 @@ pub fn tooltip_for(button: SkinButton) -> &'static str {
         SkinButton::ToggleEq => "Show / hide equalizer",
         SkinButton::ToggleTools => "Music library tools",
         SkinButton::ToggleSpeed => "Playback speed",
-        SkinButton::ToggleAnalysis => "Track analysis (BPM / LUFS)",
+        SkinButton::ToggleAnalysis => "Track info",
         SkinButton::ToggleReverse => "Reverse playback",
         SkinButton::SetSpeed(_) => "Playback speed",
         SkinButton::RunAnalysis => "Analyze current track",

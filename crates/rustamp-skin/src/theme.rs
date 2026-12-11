@@ -77,6 +77,8 @@ pub struct PlaylistRowView {
     /// Currently playing / current playlist index.
     pub playing: bool,
     pub favorite: bool,
+    /// Dato corto a la derecha de la fila (BPM y tonalidad Camelot, si se analizó).
+    pub extra: Option<String>,
 }
 
 /// Snapshot of UI state for theme painting.

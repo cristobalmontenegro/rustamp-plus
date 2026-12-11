@@ -30,6 +30,8 @@ pub enum IconId {
     Normalize,
     /// Musical note (constant pitch / time-stretch).
     Pitch,
+    /// Circled "i": track info window.
+    Info,
 }
 
 impl IconId {
@@ -54,6 +56,7 @@ impl IconId {
             IconId::Reverse => include_str!("../assets/icons/reverse.svg"),
             IconId::Normalize => include_str!("../assets/icons/normalize.svg"),
             IconId::Pitch => include_str!("../assets/icons/pitch.svg"),
+            IconId::Info => include_str!("../assets/icons/info.svg"),
         }
     }
 }

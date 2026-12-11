@@ -37,6 +37,8 @@ pub const SETTINGS_H: u32 = 252;
 const CLASSIC_MIX_SLIDER_Y: i32 = 126;
 pub const TOOLS_W: u32 = 420;
 pub const TOOLS_H: u32 = 320;
+/// Alto de la ventana Track Info.
+pub const INFO_H: u32 = 460;
 
 /// Layout de la ventana Tools (acciones de biblioteca).
 pub mod tools_window {
@@ -822,15 +824,8 @@ impl RustampClassicTheme {
                     });
                 }
             }
-            WindowKind::Analysis => {
-                r.push(HitRegion {
-                    x: pad,
-                    y: row_y,
-                    w: btn_w * 2,
-                    h: btn_h,
-                    button: SkinButton::RunAnalysis,
-                });
-            }
+            // Info de pista: el contenido lo pinta y lo maneja la app.
+            WindowKind::Analysis => {}
             WindowKind::Reverse => {
                 r.push(HitRegion {
                     x: pad,
@@ -1028,7 +1023,8 @@ impl Theme for RustampClassicTheme {
             WindowKind::Playlist => (su(PL_W, s), su(PL_H, s)),
             WindowKind::Eq => (su(EQ_W, s), su(EQ_H, s)),
             WindowKind::Settings => (su(SETTINGS_W, s), su(SETTINGS_H, s)),
-            WindowKind::Tools | WindowKind::Speed | WindowKind::Analysis | WindowKind::Reverse => (su(TOOLS_W, s), su(TOOLS_H, s)),
+            WindowKind::Analysis => (su(TOOLS_W, s), su(INFO_H, s)),
+            WindowKind::Tools | WindowKind::Speed | WindowKind::Reverse => (su(TOOLS_W, s), su(TOOLS_H, s)),
         }
     }
 
@@ -1254,6 +1250,21 @@ impl Theme for RustampClassicTheme {
         ];
         for (index, (label, active)) in tool_items.iter().enumerate() {
             let x = x0 + index as u32 * (tool_w + gap);
+            if index == 0 {
+                // Info de pista: icono ⓘ en vez de texto.
+                Self::icon_btn(
+                    &mut self.resources.icons,
+                    &mut img,
+                    x,
+                    tool_y,
+                    tool_w,
+                    tool_h,
+                    IconId::Info,
+                    false,
+                    *active,
+                );
+                continue;
+            }
             Self::button(&mut img, x, tool_y, tool_w, tool_h, *active);
             let px = ui_font::ui_px_sized(self.typeface(), s, ui_font::TextSize::Caption);
             let tw = ui_font::measure_text(self.typeface(), label, px).ceil() as u32;
@@ -1543,11 +1554,25 @@ impl Theme for RustampClassicTheme {
                 } else {
                     PL_FG
                 };
+                let mut title_w = list_w.saturating_sub(su(8, s));
+                if let Some(extra) = row.extra.as_deref() {
+                    let ew = self.caption_width(extra, s);
+                    let right = list_x + list_w - su(14, s);
+                    self.draw_caption(
+                        &mut img,
+                        right.saturating_sub(ew),
+                        y + su(3, s),
+                        extra,
+                        image::Rgba(fg),
+                        s,
+                    );
+                    title_w = title_w.saturating_sub(ew + su(12, s));
+                }
                 self.draw_clipped(
                     &mut img,
                     list_x + su(4, s),
                     y + su(2, s),
-                    list_w.saturating_sub(su(8, s)),
+                    title_w,
                     &format!("{mark}{:02}. {}", row.index + 1, row.title),
                     image::Rgba(fg),
                     s,
@@ -1845,7 +1870,7 @@ impl Theme for RustampClassicTheme {
         let mut img = RgbaImage::from_pixel(w, h, image::Rgba(FACE_DK));
         let title = match kind {
             WindowKind::Speed => "Playback Speed",
-            WindowKind::Analysis => "Track Analysis",
+            WindowKind::Analysis => "Track Info",
             WindowKind::Reverse => "Reverse Playback",
             _ => "Tools",
         };
@@ -1917,19 +1942,7 @@ impl Theme for RustampClassicTheme {
                 draw_buttons(&mut img, row_y, &items);
                 draw_row(&mut img, row_y + btn_h + su(6, s), "Rate", &format!("{:.2}x", ctx.playback_rate));
             }
-            WindowKind::Analysis => {
-                draw_buttons(&mut img, row_y, &[("Analyze track", ctx.analysis_running)]);
-                let bpm = match ctx.current_bpm {
-                    Some(value) => format!("{value:.1} BPM"),
-                    None => "not measured".into(),
-                };
-                let lufs = match ctx.current_lufs {
-                    Some(value) => format!("{value:.1} LUFS"),
-                    None => "not measured".into(),
-                };
-                draw_row(&mut img, row_y + btn_h + su(10, s), "Tempo", &bpm);
-                draw_row(&mut img, row_y + btn_h + su(32, s), "Loudness", &lufs);
-            }
+            WindowKind::Analysis => {}
             WindowKind::Reverse => {
                 draw_buttons(&mut img, row_y, &[("Reverse ON/OFF", ctx.reverse_enabled)]);
                 draw_row(

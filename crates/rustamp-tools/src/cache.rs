@@ -40,6 +40,9 @@ pub struct AnalysisEntry {
     /// re-codificada), si se consultó y hubo resultado.
     #[serde(default)]
     pub recording_id: Option<String>,
+    /// Análisis completo (tempo, tono, volumen, picos, estado…).
+    #[serde(default)]
+    pub full: Option<crate::analysis::FullAnalysis>,
 }
 
 /// Versión actual del analizador de BPM.
@@ -154,6 +157,30 @@ impl AnalysisCache {
         true
     }
 
+    /// Guarda el análisis completo (y de paso BPM y LUFS sueltos, que usan
+    /// otras partes). Devuelve `false` si el archivo no existe.
+    pub fn insert_full(&mut self, path: &Path, full: crate::analysis::FullAnalysis) -> bool {
+        let Some(entry) = self.entry_mut(path) else {
+            return false;
+        };
+        if let Some(bpm) = full.bpm {
+            entry.bpm = Some(bpm.round() as u32);
+        }
+        if full.lufs.is_some() {
+            entry.loudness_lufs = full.lufs;
+        }
+        entry.full = Some(full);
+        true
+    }
+
+    /// Análisis completo vigente (firma del archivo y versión al día).
+    pub fn get_full(&self, path: &Path) -> Option<&crate::analysis::FullAnalysis> {
+        self.get(path)?
+            .full
+            .as_ref()
+            .filter(|f| f.version == crate::analysis::FULL_ANALYSIS_VERSION)
+    }
+
     /// Guarda la huella Chromaprint y/o el id de grabación AcoustID de una
     /// pista. Devuelve `true` si había algo que escribir.
     pub fn insert_fingerprint(
@@ -203,6 +230,7 @@ impl AnalysisCache {
             fingerprint: None,
             fp_duration: None,
             recording_id: None,
+            full: None,
         });
         entry.size_bytes = metadata.len();
         entry.modified_secs = modified_secs;

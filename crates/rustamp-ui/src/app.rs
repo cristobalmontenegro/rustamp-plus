@@ -369,7 +369,23 @@ pub struct RustampApp {
     /// Análisis forense en curso.
     analysis_running: bool,
     /// Resultado del análisis en segundo plano (BPM, LUFS).
-    analysis_result_rx: Option<Receiver<(Option<f64>, Option<f64>)>>,
+    analysis_result_rx: Option<Receiver<(PathBuf, Result<rustamp_tools::analysis::FullAnalysis, String>)>>,
+    /// Pista que se está analizando y la que espera turno.
+    analysis_path: Option<PathBuf>,
+    analysis_queued: Option<PathBuf>,
+    /// Caché de análisis en memoria (`analysis.json`).
+    analysis_cache: rustamp_tools::cache::AnalysisCache,
+    /// Análisis completo de la pista actual.
+    current_full: Option<rustamp_tools::analysis::FullAnalysis>,
+    /// Último error de análisis de la pista actual.
+    analysis_error: Option<String>,
+    /// Etiquetas y carátula de la pista actual (ventana Track Info).
+    track_info: Option<crate::track_info::TrackInfo>,
+    track_info_rx: Option<Receiver<crate::track_info::TrackInfo>>,
+    /// Desplazamiento (px) de la ventana Track Info y su botón Analyze.
+    info_scroll: u32,
+    info_content_h: u32,
+    info_analyze_btn: Option<(u32, u32, u32, u32)>,
     /// Análisis masivo de la playlist en curso.
     batch_analysis_running: bool,
     /// Progreso del análisis masivo (completadas, totales).
@@ -487,6 +503,16 @@ impl RustampApp {
             current_lufs: None,
             analysis_running: false,
             analysis_result_rx: None,
+            analysis_path: None,
+            analysis_queued: None,
+            analysis_cache: rustamp_tools::cache::AnalysisCache::load(),
+            current_full: None,
+            analysis_error: None,
+            track_info: None,
+            track_info_rx: None,
+            info_scroll: 0,
+            info_content_h: 0,
+            info_analyze_btn: None,
             batch_analysis_running: false,
             batch_analysis_progress: (0, 0),
             batch_analysis_rx: None,
@@ -792,6 +818,7 @@ impl RustampApp {
             || self.pending_url_load_rx.is_some()
             || self.pending_clipboard_rx.is_some()
             || self.analysis_result_rx.is_some()
+            || self.track_info_rx.is_some()
             || self.tools_result_rx.is_some()
             || self.batch_analysis_rx.is_some()
             || self.pending_tools_folder_rx.is_some()
@@ -1357,12 +1384,46 @@ impl RustampApp {
                         selected: entry.selected,
                         playing: Some(index) == current,
                         favorite: entry.favorite,
+                        extra: if kind == WinKind::Playlist {
+                            entry
+                                .location
+                                .as_path()
+                                .and_then(|p| self.analysis_cache.get(p))
+                                .and_then(|e| {
+                                    let bpm = e.full.as_ref().and_then(|f| f.bpm).or(e.bpm.map(f64::from))?;
+                                    let key = e.full.as_ref().and_then(|f| f.camelot.clone());
+                                    Some(match key {
+                                        Some(k) => format!("{bpm:.0} · {k}"),
+                                        None => format!("{bpm:.0}"),
+                                    })
+                                })
+                        } else {
+                            None
+                        },
                     });
                 }
             }
         }
         drop(pl);
         let active_playlist_name = self.state.library.read().active_name().to_string();
+        // En la ventana principal, el título lleva BPM y tonalidad si se analizó.
+        let display_title = match (&self.current_full, kind == WinKind::Main) {
+            (Some(full), true) if !self.track_title.is_empty() => {
+                let mut extra = Vec::new();
+                if let Some(bpm) = full.bpm {
+                    extra.push(format!("{bpm:.0} BPM"));
+                }
+                if let Some(cam) = &full.camelot {
+                    extra.push(cam.clone());
+                }
+                if extra.is_empty() {
+                    self.track_title.clone()
+                } else {
+                    format!("{}  [{}]", self.track_title, extra.join(" · "))
+                }
+            }
+            _ => self.track_title.clone(),
+        };
         let playlist_open = self
             .windows
             .iter()
@@ -1380,7 +1441,7 @@ impl RustampApp {
             scale,
             surface_w: size.width,
             surface_h: size.height,
-            track_title: &self.track_title,
+            track_title: &display_title,
             status_message: &self.status_message,
             time_text: &time_text,
             position_ms: pos,
@@ -2563,6 +2624,9 @@ impl RustampApp {
         }
 
         let mut img = self.paint_window(kind, size, detailed);
+        if kind == WinKind::Analysis {
+            self.paint_track_info_window(&mut img);
+        }
         self.paint_progress_strip(kind, &mut img);
         // Tooltip: si el cursor está sobre un control de ESTA ventana.
         if let Some((hover_kind, button)) = self.hover_tooltip {
@@ -3090,6 +3154,10 @@ impl RustampApp {
             "eq_preset": self.eq_preset,
             "preset_menu_open": self.preset_popup.is_some(),
             "tools_output": self.tools_output.clone(),
+            "analysis": self.current_full.clone(),
+            "analysis_running": self.analysis_running,
+            "track_info_tags": self.track_info.as_ref().map(|i| i.tags.len()),
+            "track_info_cover": self.track_info.as_ref().map(|i| i.cover.is_some()),
             "tools_progress": self.tools_progress.as_ref().map(|p| p.snapshot()),
             "batch_progress": self.batch_progress.as_ref().map(|p| p.snapshot()),
             "user_presets": self.user_presets.presets.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
@@ -3168,6 +3236,10 @@ impl RustampApp {
                 }
                 self.submit_url_input();
                 DevResponse::ok(self.status_message.clone())
+            }
+            DevCommand::ScrollTrackInfo { px } => {
+                self.scroll_track_info(px);
+                DevResponse::ok(format!("scroll {}", self.info_scroll))
             }
             DevCommand::CancelProgress => {
                 for p in [&self.tools_progress, &self.batch_progress].into_iter().flatten() {
@@ -4479,26 +4551,106 @@ impl RustampApp {
     /// Lanza el análisis forense (BPM + LUFS) de la pista actual en un hilo
     /// aparte; el resultado se recoge en el siguiente tick de la UI.
     fn run_current_track_analysis(&mut self) {
-        if self.analysis_running {
-            return;
-        }
         let Some(path) = self.current_track_path() else {
             self.status_message = "No hay pista local para analizar".into();
             self.dirty_analysis = true;
             return;
         };
+        self.start_analysis(path);
+    }
+
+    /// Lanza el análisis completo de `path` en un hilo aparte (uno a la vez:
+    /// si ya hay uno en marcha, esta queda en espera). Al terminar se guarda
+    /// en `analysis.json`.
+    fn start_analysis(&mut self, path: PathBuf) {
+        if self.analysis_path.as_ref() == Some(&path) {
+            return;
+        }
+        if self.analysis_running {
+            self.analysis_queued = Some(path);
+            return;
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         self.analysis_result_rx = Some(rx);
         self.analysis_running = true;
-        self.current_bpm = None;
-        self.current_lufs = None;
-        self.status_message = "Analizando pista…".into();
+        self.analysis_path = Some(path.clone());
+        if self.current_track_path().as_ref() == Some(&path) {
+            self.analysis_error = None;
+            self.status_message = "Analizando pista…".into();
+        }
         self.dirty_analysis = true;
-        std::thread::spawn(move || {
-            let bpm = rustamp_tools::audio::analyze_bpm(&path).map(f64::from);
-            let lufs = rustamp_tools::audio::analyze_loudness(&path);
-            let _ = tx.send((bpm, lufs));
-        });
+        let _ = std::thread::Builder::new()
+            .name("analysis".into())
+            .spawn(move || {
+                let result = rustamp_tools::analysis::analyze_full(&path).map_err(|e| format!("{e:#}"));
+                if let Ok(full) = &result {
+                    // Releer y guardar justo ahora para no pisar otros análisis.
+                    let mut cache = rustamp_tools::cache::AnalysisCache::load();
+                    cache.insert_full(&path, full.clone());
+                    let _ = cache.save();
+                }
+                let _ = tx.send((path, result));
+            });
+    }
+
+    /// Pista actual cambió: carga etiquetas/carátula y su análisis (caché o
+    /// análisis automático en segundo plano).
+    fn refresh_track_info(&mut self) {
+        self.dirty_analysis = true;
+        self.dirty_normalize = true;
+        self.dirty_bpm_sync = true;
+        self.dirty_main = true;
+        let path = self.current_track_path();
+        if self.track_info.as_ref().map(|i| &i.path) != path.as_ref() {
+            self.info_scroll = 0;
+            self.track_info = None;
+            self.track_info_rx = None;
+            if let Some(p) = path.clone() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.track_info_rx = Some(rx);
+                let _ = std::thread::Builder::new().name("track-info".into()).spawn(move || {
+                    let _ = tx.send(crate::track_info::load_track_info(&p));
+                });
+            }
+        }
+        self.analysis_error = None;
+        let cached = path.as_ref().and_then(|p| self.analysis_cache.get_full(p).cloned());
+        match (path, cached) {
+            (Some(_), Some(full)) => self.apply_full_analysis(full),
+            (Some(p), None) => {
+                self.current_full = None;
+                // BPM/LUFS sueltos de análisis antiguos, mientras tanto.
+                let legacy = self.analysis_cache.get(&p);
+                self.current_bpm = legacy.and_then(|e| e.bpm).map(f64::from);
+                self.current_lufs = legacy.and_then(|e| e.loudness_lufs);
+                if !self.batch_analysis_running {
+                    self.start_analysis(p);
+                }
+            }
+            (None, _) => {
+                self.current_full = None;
+                self.current_bpm = None;
+                self.current_lufs = None;
+            }
+        }
+    }
+
+    /// Usa un análisis completo para la pista actual (UI, normalización, BPM sync).
+    fn apply_full_analysis(&mut self, full: rustamp_tools::analysis::FullAnalysis) {
+        self.current_bpm = full.bpm;
+        self.current_lufs = full.lufs;
+        self.current_full = Some(full);
+        self.dirty_analysis = true;
+        self.dirty_normalize = true;
+        self.dirty_bpm_sync = true;
+        self.dirty_settings = true;
+        self.dirty_main = true;
+        if self.normalize_enabled && self.current_lufs.is_some() {
+            self.apply_normalization_gain();
+        }
+        if self.bpm_sync_enabled && self.current_bpm.is_some() {
+            self.apply_bpm_sync();
+        }
     }
 
     /// Lanza el análisis forense de todas las pistas locales de la playlist.
@@ -4527,7 +4679,7 @@ impl RustampApp {
         self.dirty_playlist = true;
         self.dirty_main = true;
         let progress = rustamp_tools::commands::Progress::default();
-        progress.stage("Analizar BPM/LUFS", total);
+        progress.stage("Analizando", total);
         self.batch_progress = Some(progress.clone());
         std::thread::spawn(move || {
             let mut cache = rustamp_tools::cache::AnalysisCache::load();
@@ -4540,15 +4692,21 @@ impl RustampApp {
                     break;
                 }
                 progress.set(index);
-                let bpm = rustamp_tools::audio::analyze_bpm(path);
-                let lufs = rustamp_tools::audio::analyze_loudness(path);
-                let _ = cache.insert(path, bpm, lufs);
-                if bpm.is_some() || lufs.is_some() {
-                    analyzed += 1;
-                } else {
-                    failed += 1;
+                if cache.get_full(path).is_some() {
+                    analyzed += 1; // ya estaba analizada (no se repite)
+                    continue;
                 }
-                let _ = index; // progreso sólo al terminar
+                match rustamp_tools::analysis::analyze_full(path) {
+                    Ok(full) => {
+                        cache.insert_full(path, full);
+                        analyzed += 1;
+                        // Guardar cada tanto: si se corta, no se pierde todo.
+                        if analyzed % 10 == 0 {
+                            let _ = cache.save();
+                        }
+                    }
+                    Err(_) => failed += 1,
+                }
             }
             let _ = cache.save();
             let summary = if cancelled {
@@ -4575,45 +4733,66 @@ impl RustampApp {
         self.batch_progress = None;
         self.batch_analysis_progress = (analyzed, total);
         self.status_message = summary.unwrap_or_else(|| format!("Análisis: {analyzed}/{total}"));
+        // Recargar la caché (la escribió el hilo) y mostrar la pista actual.
+        self.analysis_cache = rustamp_tools::cache::AnalysisCache::load();
+        if self.current_full.is_none() {
+            self.refresh_track_info();
+        }
         self.dirty_playlist = true;
         self.dirty_main = true;
     }
 
     /// Recoge el resultado del análisis en segundo plano.
     fn poll_analysis_result(&mut self) {
+        if let Some(rx) = &self.track_info_rx {
+            if let Ok(info) = rx.try_recv() {
+                self.track_info_rx = None;
+                if self.current_track_path().as_ref() == Some(&info.path) {
+                    self.track_info = Some(info);
+                    self.dirty_analysis = true;
+                }
+            }
+        }
         let Some(rx) = &self.analysis_result_rx else {
             return;
         };
-        let Ok((bpm, lufs)) = rx.try_recv() else {
+        let Ok((path, result)) = rx.try_recv() else {
             return;
         };
         self.analysis_result_rx = None;
         self.analysis_running = false;
-        self.current_bpm = bpm;
-        self.current_lufs = lufs;
-        // Persistir en analysis.json (cache BPM/LUFS por archivo con firma).
-        if let Some(path) = self.current_track_path() {
-            let mut cache = rustamp_tools::cache::AnalysisCache::load();
-            cache.insert(&path, bpm.map(|b| b.round() as u32), lufs);
-            let _ = cache.save();
-        }
-        self.dirty_analysis = true;
-        self.dirty_normalize = true;
-        self.dirty_bpm_sync = true;
-        self.dirty_settings = true;
-        match (bpm, lufs) {
-            (Some(bpm), Some(lufs)) => {
-                self.status_message = format!("Análisis: {bpm:.1} BPM · {lufs:.1} LUFS");
+        self.analysis_path = None;
+        let is_current = self.current_track_path().as_ref() == Some(&path);
+        match result {
+            Ok(full) => {
+                self.analysis_cache.insert_full(&path, full.clone());
+                self.dirty_playlist = true;
+                if is_current {
+                    let bpm = full.bpm;
+                    let lufs = full.lufs;
+                    let key = full.camelot.clone();
+                    self.apply_full_analysis(full);
+                    self.status_message = match (bpm, lufs) {
+                        (Some(b), Some(l)) => format!(
+                            "Análisis: {b:.1} BPM{} · {l:.1} LUFS",
+                            key.map(|k| format!(" · {k}")).unwrap_or_default()
+                        ),
+                        _ => "Análisis listo".into(),
+                    };
+                }
             }
-            _ => {
-                self.status_message = "Análisis incompleto (no se pudo decodificar la pista)".into();
+            Err(e) => {
+                if is_current {
+                    self.status_message = format!("No se pudo analizar: {e}");
+                    self.analysis_error = Some(e);
+                    self.dirty_analysis = true;
+                }
             }
         }
-        if self.normalize_enabled {
-            self.apply_normalization_gain();
-        }
-        if self.bpm_sync_enabled {
-            self.apply_bpm_sync();
+        if let Some(next) = self.analysis_queued.take() {
+            if self.analysis_cache.get_full(&next).is_none() {
+                self.start_analysis(next);
+            }
         }
     }
 
@@ -4886,12 +5065,9 @@ impl RustampApp {
                     self.ensure_playlist_visible(index);
                     self.dirty_main = true;
                     self.dirty_playlist = true;
-                    // La pista nueva necesita su propio análisis (BPM/LUFS).
-                    self.current_bpm = None;
-                    self.current_lufs = None;
-                    self.dirty_analysis = true;
-                    self.dirty_normalize = true;
-                    self.dirty_bpm_sync = true;
+                    // Info y análisis de la pista nueva (de la caché o en
+                    // segundo plano si nunca se analizó).
+                    self.refresh_track_info();
                 }
                 PlaybackEvent::PositionMs(_) => {
                     // Position is also written into state by the audio thread.
@@ -5059,6 +5235,8 @@ impl ApplicationHandler<UiAction> for RustampApp {
                         ElementState::Pressed => {
                             if self.progress_cancel_click(kind, window_id, x, y) {
                                 // Botón Cancelar de la barra de progreso.
+                            } else if kind == WinKind::Analysis && self.track_info_click(x, y) {
+                                // Botón Analyze de Track Info.
                             } else if kind == WinKind::Playlist
                                 && self.handle_playlist_overlay_click(x, y)
                             {
@@ -5134,6 +5312,12 @@ impl ApplicationHandler<UiAction> for RustampApp {
                             MouseScrollDelta::PixelDelta(p) => (p.y / 30.0).round() as i32,
                         };
                         self.scroll_playlist(-lines);
+                    } else if ws.kind == WinKind::Analysis {
+                        let px = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => (y * 48.0) as i32,
+                            MouseScrollDelta::PixelDelta(p) => p.y as i32,
+                        };
+                        self.scroll_track_info(-px);
                     } else if ws.kind == WinKind::Settings && self.settings_tab == 1 {
                         // Rueda en Settings → Mix: ±0.5 s por paso.
                         let steps = match delta {
@@ -5254,7 +5438,15 @@ impl ApplicationHandler<UiAction> for RustampApp {
         if self.last_paint.elapsed() < UI_TICK {
             return;
         }
-        if !self.dirty_main && !self.dirty_playlist && !self.dirty_eq {
+        let any_dirty = self.dirty_main
+            || self.dirty_playlist
+            || self.dirty_eq
+            || self.dirty_settings
+            || self.dirty_tools
+            || self.dirty_speed
+            || self.dirty_analysis
+            || self.dirty_reverse;
+        if !any_dirty {
             return;
         }
         self.last_paint = Instant::now();
@@ -5716,6 +5908,64 @@ impl RustampApp {
 impl RustampApp {
     /// Progreso visible en esta ventana: Tools muestra la acción de
     /// biblioteca; Playlist, el análisis de la lista.
+    /// Contenido de la ventana Track Info (debajo de la barra de título del tema).
+    fn paint_track_info_window(&mut self, img: &mut RgbaImage) {
+        let scale = self.scale().max(1);
+        let top_units = if self.theme.id() == ThemeId::RustampClassic { 16 } else { 24 };
+        let top = Self::sp(top_units, scale);
+        let style = self.theme.modal_style();
+        let view = match (&self.current_full, &self.analysis_error) {
+            (Some(full), _) => crate::track_info::AnalysisView::Ready(full),
+            _ if self.analysis_running
+                && self.analysis_path.is_some()
+                && self.analysis_path == self.current_track_path() =>
+            {
+                crate::track_info::AnalysisView::Running
+            }
+            (None, Some(e)) => crate::track_info::AnalysisView::Failed(e),
+            _ if self.current_track_path().is_none()
+                && self.state.current_location.read().is_some() =>
+            {
+                crate::track_info::AnalysisView::Remote
+            }
+            _ => crate::track_info::AnalysisView::Missing,
+        };
+        let title = if self.track_title.is_empty() { "No track" } else { self.track_title.as_str() };
+        let layout = crate::track_info::paint(
+            img,
+            &style,
+            scale,
+            top,
+            self.info_scroll,
+            title,
+            self.track_info.as_ref(),
+            view,
+        );
+        self.info_content_h = layout.content_h;
+        self.info_analyze_btn = layout.analyze_button;
+        // Que el scroll no quede más allá del contenido.
+        let view_h = img.height().saturating_sub(top);
+        self.info_scroll = self.info_scroll.min(layout.content_h.saturating_sub(view_h));
+    }
+
+    fn scroll_track_info(&mut self, delta_px: i32) {
+        let next = (self.info_scroll as i64 + delta_px as i64).max(0) as u32;
+        self.info_scroll = next.min(self.info_content_h);
+        self.dirty_analysis = true;
+    }
+
+    /// Clic en "Analyze" de Track Info: vuelve a analizar la pista actual.
+    fn track_info_click(&mut self, x: i32, y: i32) -> bool {
+        let Some((bx, by, bw, bh)) = self.info_analyze_btn else { return false };
+        let (x, y) = (x as u32, y as u32);
+        if x >= bx && x < bx + bw && y >= by && y < by + bh {
+            self.run_current_track_analysis();
+            true
+        } else {
+            false
+        }
+    }
+
     fn progress_for(&self, kind: WinKind) -> Option<&rustamp_tools::commands::Progress> {
         match kind {
             WinKind::Tools => self.tools_progress.as_ref(),

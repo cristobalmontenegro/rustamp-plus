@@ -4,6 +4,7 @@
 //! La interacción visual vive en `rustamp-ui`; este crate contiene la
 //! lógica de negocio reutilizable por la CLI y por la interfaz gráfica.
 
+pub mod analysis;
 pub mod audio;
 pub mod cache;
 pub mod cli;

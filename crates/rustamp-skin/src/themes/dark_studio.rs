@@ -26,6 +26,8 @@ pub const SETTINGS_H: u32 = 252;
 const MIX_SLIDER_Y: i32 = 140;
 pub const TOOLS_W: u32 = 420;
 pub const TOOLS_H: u32 = 320;
+/// Alto de la ventana Track Info.
+pub const INFO_H: u32 = 460;
 
 /// Layout de la ventana Tools (acciones de biblioteca).
 pub mod tools_window {
@@ -134,7 +136,7 @@ mod layout {
     pub const SPEED_LABEL_X: i32 = 118;
     /// Tool row (analysis).
     pub const TOOL_ROW_H: i32 = 18;
-    pub const TOOL_BTN_W: i32 = 64;
+    pub const TOOL_BTN_W: i32 = 26;
     /// Bottom dock strip for EQ / Playlist / Settings / Tools.
     pub const DOCK_Y: i32 = 148;
     pub const DOCK_H: i32 = 20;
@@ -851,15 +853,8 @@ impl DarkStudioTheme {
                     });
                 }
             }
-            WindowKind::Analysis => {
-                r.push(HitRegion {
-                    x: pad,
-                    y: row_y,
-                    w: sx(140, s),
-                    h: btn_h,
-                    button: SkinButton::RunAnalysis,
-                });
-            }
+            // Info de pista: el contenido lo pinta y lo maneja la app.
+            WindowKind::Analysis => {}
             WindowKind::Reverse => {
                 r.push(HitRegion {
                     x: pad,
@@ -1046,7 +1041,8 @@ impl Theme for DarkStudioTheme {
             WindowKind::Playlist => (su(PL_W, s), su(PL_H, s)),
             WindowKind::Eq => (su(EQ_W, s), su(EQ_H, s)),
             WindowKind::Settings => (su(SETTINGS_W, s), su(SETTINGS_H, s)),
-            WindowKind::Tools | WindowKind::Speed | WindowKind::Analysis | WindowKind::Reverse => (su(TOOLS_W, s), su(TOOLS_H, s)),
+            WindowKind::Analysis => (su(TOOLS_W, s), su(INFO_H, s)),
+            WindowKind::Tools | WindowKind::Speed | WindowKind::Reverse => (su(TOOLS_W, s), su(TOOLS_H, s)),
         }
     }
     fn playlist_visible_rows(&self) -> usize {
@@ -1464,28 +1460,19 @@ impl Theme for DarkStudioTheme {
         let tool_w = su(layout::TOOL_BTN_W as u32, s);
         let tool_gap = su(4, s);
         let tool_x0 = su(layout::TOOLS_ROW_X as u32, s);
-        let tool_labels = ["Analysis"];
-        let tool_open = [
-            ctx.analysis_open,
-        ];
-        let on_fg = [18, 20, 26, 255];
-        for (i, label) in tool_labels.iter().enumerate() {
-            let x = tool_x0 + (tool_w + tool_gap) * i as u32;
-            // Activo = fondo acentuado + texto oscuro; inactivo = panel plano.
-            let bg = if tool_open[i] { ACCENT } else { PANEL2 };
+        let _ = tool_gap;
+        // Info de pista: botón con icono ⓘ (activo = fondo acentuado).
+        {
+            let x = tool_x0;
+            let bg = if ctx.analysis_open { ACCENT } else { PANEL2 };
             Self::rounded_fill(&mut img, x, tool_y, tool_w, tool_h, su(4, s), bg);
-            // Mismo estilo que EQ / Playlist / Tools; caption para que quepa
-            // también con la fuente Pixel (más ancha).
-            let cap_px = ui_font::ui_px_sized(self.typeface(), s, ui_font::TextSize::Caption) as u32;
-            self.draw_centered(
+            let sz = tool_h.saturating_sub(su(4, s)).max(8);
+            self.resources.icons.blit(
                 &mut img,
-                x,
-                tool_y + tool_h.saturating_sub(cap_px) / 2,
-                tool_w,
-                label,
-                image::Rgba(if tool_open[i] { on_fg } else { TEXT }),
-                s,
-                ui_font::TextSize::Caption,
+                IconId::Info,
+                x + tool_w.saturating_sub(sz) / 2,
+                tool_y + tool_h.saturating_sub(sz) / 2,
+                sz,
             );
         }
 
@@ -1704,11 +1691,27 @@ impl Theme for DarkStudioTheme {
                 } else {
                     MUTED
                 };
+                let mut title_w = list_w - su(12, s);
+                if let Some(extra) = row.extra.as_deref() {
+                    let ew = self.measure(extra, s, ui_font::TextSize::Caption);
+                    let right = list_x + list_w - su(16, s);
+                    ui_font::draw_text_sized(
+                        self.typeface(),
+                        &mut img,
+                        right.saturating_sub(ew),
+                        y + su(4, s),
+                        extra,
+                        image::Rgba(if row.playing { ACCENT } else { MUTED }),
+                        s,
+                        ui_font::TextSize::Caption,
+                    );
+                    title_w = title_w.saturating_sub(ew + su(14, s));
+                }
                 self.draw_clipped(
                     &mut img,
                     list_x + su(6, s),
                     y + su(3, s),
-                    list_w - su(12, s),
+                    title_w,
                     &format!("{mark}{:02}. {}", row.index + 1, row.title),
                     image::Rgba(fg),
                     s,
@@ -1999,7 +2002,7 @@ impl Theme for DarkStudioTheme {
         let mut img = RgbaImage::from_pixel(w, h, image::Rgba(BG));
         let title = match kind {
             WindowKind::Speed => "Playback Speed",
-            WindowKind::Analysis => "Track Analysis",
+            WindowKind::Analysis => "Track Info",
             WindowKind::Reverse => "Reverse Playback",
             _ => "Tools",
         };
@@ -2051,47 +2054,7 @@ impl Theme for DarkStudioTheme {
                     s,
                 );
             }
-            WindowKind::Analysis => {
-                self.tool_button(
-                    &mut img,
-                    pad,
-                    row_y,
-                    su(140, s),
-                    btn_h,
-                    "Analyze current track",
-                    ctx.analysis_running,
-                    s,
-                );
-                let bpm_text = match ctx.current_bpm {
-                    Some(bpm) => format!("{bpm:.1} BPM"),
-                    None => "not measured".to_string(),
-                };
-                let lufs_text = match ctx.current_lufs {
-                    Some(lufs) => format!("{lufs:.1} LUFS"),
-                    None => "not measured".to_string(),
-                };
-                self.tool_row(
-                    &mut img,
-                    row_y + row_h + su(10, s),
-                    "Tempo",
-                    &bpm_text,
-                    s,
-                );
-                self.tool_row(
-                    &mut img,
-                    row_y + row_h + su(10, s) + su(24, s),
-                    "Loudness",
-                    &lufs_text,
-                    s,
-                );
-                self.tool_row(
-                    &mut img,
-                    row_y + row_h + su(10, s) + su(48, s),
-                    "Status",
-                    if ctx.analysis_running { "analyzing..." } else { "idle" },
-                    s,
-                );
-            }
+            WindowKind::Analysis => {}
             WindowKind::Reverse => {
                 self.tool_button(
                     &mut img,

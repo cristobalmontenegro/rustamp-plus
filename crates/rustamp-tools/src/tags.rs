@@ -287,3 +287,87 @@ mod tests {
         assert_eq!(clean_opt(Some(" Rock ".into())), Some("Rock".into()));
     }
 }
+
+/// Todas las etiquetas de texto del archivo como pares (nombre, valor),
+/// con nombres legibles para las habituales y el nombre interno para el
+/// resto. Incluye las de todas las etiquetas presentes (ID3v2, APE…) sin
+/// repetir. El primer par es el tipo de etiqueta ("Tag": "ID3v2").
+pub fn all_text_tags(path: &Path) -> Vec<(String, String)> {
+    use lofty::tag::ItemValue;
+    let Ok(tagged) = lofty::read_from_path(path) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    let kinds: Vec<String> = tagged.tags().iter().map(|t| format!("{:?}", t.tag_type())).collect();
+    if !kinds.is_empty() {
+        out.push(("Tag".into(), kinds.join(" + ")));
+    }
+    for tag in tagged.tags() {
+        for item in tag.items() {
+            let value = match item.value() {
+                ItemValue::Text(t) | ItemValue::Locator(t) => t.trim().to_string(),
+                ItemValue::Binary(b) => format!("({} bytes)", b.len()),
+            };
+            if value.is_empty() {
+                continue;
+            }
+            let name = item_key_name(&item.key());
+            if out.iter().any(|(n, v)| *n == name && *v == value) {
+                continue;
+            }
+            out.push((name, value));
+        }
+        let pictures = tag.pictures();
+        if !pictures.is_empty() {
+            let desc: Vec<String> = pictures
+                .iter()
+                .map(|p| {
+                    format!(
+                        "{:?} {} ({} KB)",
+                        p.pic_type(),
+                        p.mime_type().map(|m| m.as_str()).unwrap_or("?"),
+                        p.data().len() / 1024
+                    )
+                })
+                .collect();
+            out.push(("Pictures".into(), desc.join(", ")));
+        }
+    }
+    out
+}
+
+fn item_key_name(key: &ItemKey) -> String {
+    let name = match key {
+        ItemKey::TrackTitle => "Title",
+        ItemKey::TrackArtist => "Artist",
+        ItemKey::AlbumTitle => "Album",
+        ItemKey::AlbumArtist => "Album artist",
+        ItemKey::RecordingDate | ItemKey::Year => "Year",
+        ItemKey::OriginalReleaseDate => "Original date",
+        ItemKey::Genre => "Genre",
+        ItemKey::TrackNumber => "Track",
+        ItemKey::TrackTotal => "Tracks",
+        ItemKey::DiscNumber => "Disc",
+        ItemKey::DiscTotal => "Discs",
+        ItemKey::Composer => "Composer",
+        ItemKey::Comment => "Comment",
+        ItemKey::Lyrics => "Lyrics",
+        ItemKey::Publisher => "Label",
+        ItemKey::CopyrightMessage => "Copyright",
+        ItemKey::EncodedBy => "Encoded by",
+        ItemKey::EncoderSoftware => "Encoder",
+        ItemKey::Isrc => "ISRC",
+        ItemKey::Bpm | ItemKey::IntegerBpm => "BPM (tag)",
+        ItemKey::InitialKey => "Key (tag)",
+        ItemKey::AudioSourceUrl => "Source URL",
+        ItemKey::MusicBrainzRecordingId => "MusicBrainz recording",
+        ItemKey::MusicBrainzTrackId => "MusicBrainz track",
+        ItemKey::MusicBrainzReleaseId => "MusicBrainz release",
+        ItemKey::MusicBrainzArtistId => "MusicBrainz artist",
+        ItemKey::MusicBrainzReleaseGroupId => "MusicBrainz release group",
+        ItemKey::ReplayGainTrackGain => "ReplayGain track",
+        ItemKey::ReplayGainAlbumGain => "ReplayGain album",
+        other => return format!("{other:?}"),
+    };
+    name.to_string()
+}

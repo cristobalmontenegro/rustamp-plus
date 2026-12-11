@@ -45,6 +45,12 @@ const BPM_HOP: usize = 64;
 /// Detecta el tempo de una señal mono: envolvente de ataques (flujo
 /// espectral) → autocorrelación en el rango 40–240 BPM → refinado.
 pub fn detect_bpm(samples: &[f32], sample_rate: u32) -> Option<f64> {
+    detect_bpm_confidence(samples, sample_rate).map(|(bpm, _)| bpm)
+}
+
+/// Como `detect_bpm`, y además la confianza (0–1): la autocorrelación
+/// normalizada del pulso elegido. >0.5 pulso muy claro, <0.2 dudoso.
+pub fn detect_bpm_confidence(samples: &[f32], sample_rate: u32) -> Option<(f64, f64)> {
     use rustfft::{FftPlanner, num_complex::Complex};
     if sample_rate == 0 || samples.len() < sample_rate as usize * 4 {
         return None;
@@ -197,7 +203,8 @@ pub fn detect_bpm(samples: &[f32], sample_rate: u32) -> Option<f64> {
         }
     }
     let bpm = bpm_of(period);
-    (40.0..=240.0).contains(&bpm).then_some(bpm)
+    let confidence = acf[best].clamp(0.0, 1.0);
+    (40.0..=240.0).contains(&bpm).then_some((bpm, confidence))
 }
 
 /// Volumen integrado (LUFS, EBU R128).
