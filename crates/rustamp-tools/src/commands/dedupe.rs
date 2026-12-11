@@ -1,6 +1,6 @@
 //! Detección de duplicados perceptuales.
 //!
-//! Flujo: `fpcalc` (Chromaprint) → AcoustID → agrupar por grabación. Cuando dos
+//! Flujo: huella Chromaprint (rusty-chromaprint) → AcoustID → agrupar por grabación. Cuando dos
 //! archivos apuntan a la misma grabación se comparan sus datos técnicos y sus
 //! etiquetas; si son idénticos se mueve el duplicado a `duplicados/`, y si no,
 //! se pregunta (o se omite en modo automático).
@@ -427,7 +427,6 @@ pub fn run_report(ctx: &Ctx, report_path: &Path) -> Result<()> {
 
     // Etapa 2/3: huellas perceptuales + AcoustID solo con vecinos de duración.
     if !remaining.is_empty() {
-        crate::deps::require("fpcalc")?;
         let client = Client::builder()
             .user_agent(config::musicbrainz_user_agent())
             .timeout(Duration::from_secs(45))

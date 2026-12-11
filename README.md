@@ -31,11 +31,12 @@ fusionado con el port a Rust de MusicManager.
 | Alt+A | Analizar la pista actual |
 | + / - | Subir / bajar la velocidad |
 
-### Dependencias externas (solo herramientas de análisis/descarga)
+### Dependencias externas
 
-`ffmpeg` (BPM y volumen), `bpm` (paquete bpm-tools), `fpcalc` (Chromaprint,
-duplicados) y `spotdl` (descargas). Comprueba cuáles tienes con
-`rustamp-tools deps`. El reproductor funciona sin ellas.
+Ninguna para reproducir ni analizar: BPM, volumen integrado (EBU R128) y
+huellas Chromaprint (duplicados, compatibles con AcoustID) se calculan en Rust
+(`symphonia`, `ebur128`, `rusty-chromaprint`, todos MIT). Solo las descargas de
+Spotify usan `spotdl` (opcional; `rustamp-tools deps` indica si está).
 
 ### Estructura
 

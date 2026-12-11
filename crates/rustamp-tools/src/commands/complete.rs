@@ -101,7 +101,7 @@ fn complete_one(client: &Client, path: &Path, ctx: &Ctx) -> Result<bool> {
             changes += 1;
         } else {
             println!(
-                "   {} no se pudo calcular BPM (¿faltan ffmpeg/bpm?)",
+                "   {} no se pudo calcular BPM (sin pulso claro o audio ilegible)",
                 console::style("⚠️").yellow()
             );
         }

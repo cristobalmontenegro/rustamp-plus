@@ -1,6 +1,6 @@
 //! Caché del análisis forense (BPM y LUFS).
 //!
-//! Medir BPM y volumen con `ffmpeg`/`bpm` es caro: varios segundos por pista.
+//! Medir BPM y volumen es caro: decodificar la pista entera (~0.5 s por pista).
 //! Para no repetirlo en cada arranque, los resultados se guardan en
 //! `analysis.json` dentro del directorio de configuración. La clave es la ruta
 //! absoluta del archivo y se invalida si cambian su tamaño o su fecha de

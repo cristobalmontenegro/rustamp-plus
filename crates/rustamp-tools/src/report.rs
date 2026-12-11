@@ -41,7 +41,7 @@ pub struct ReportFile {
     pub year: Option<u32>,
     #[serde(default)]
     pub bpm: Option<f64>,
-    /// Volumen integrado medido con `ffmpeg ebur128` (solo grupos duplicados).
+    /// Volumen integrado medido con EBU R128 (crate ebur128) (solo grupos duplicados).
     #[serde(default)]
     pub loudness_lufs: Option<f64>,
     #[serde(default)]

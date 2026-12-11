@@ -4454,7 +4454,7 @@ impl RustampApp {
                 self.status_message = format!("Análisis: {bpm:.1} BPM · {lufs:.1} LUFS");
             }
             _ => {
-                self.status_message = "Análisis incompleto (¿ffmpeg/bpm/fpcalc?)".into();
+                self.status_message = "Análisis incompleto (no se pudo decodificar la pista)".into();
             }
         }
         if self.normalize_enabled {

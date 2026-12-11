@@ -30,6 +30,10 @@ serde_json = { workspace = true }
 tempfile = "3"
 urlencoding = "2"
 walkdir = "2"
+symphonia = { workspace = true }
+ebur128 = "0.1"
+rusty-chromaprint = "0.3"
+rustfft = "6"
 
 [dev-dependencies]
 tempfile = "3"

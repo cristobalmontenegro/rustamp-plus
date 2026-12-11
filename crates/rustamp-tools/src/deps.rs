@@ -1,7 +1,8 @@
 //! Detección de dependencias externas.
 //!
-//! El port elimina `eyeD3`, `jq`, `curl` y `pyacoustid`, pero sigue necesitando
-//! binarios que no conviene reimplementar (o que son opcionales).
+//! El port elimina `eyeD3`, `jq`, `curl` y `pyacoustid`. BPM, volumen (LUFS)
+//! y huellas Chromaprint se calculan en Rust puro (antes `ffmpeg`, `bpm` y
+//! `fpcalc`). Solo queda `spotdl`, opcional, para descargar de Spotify.
 
 use std::env;
 use std::path::Path;
@@ -17,21 +18,6 @@ pub const TOOLS: &[Tool] = &[
         name: "spotdl",
         purpose: "Descargar canciones/playlists de Spotify",
         install_hint: "pipx install spotdl   (o: pip install --user spotdl)",
-    },
-    Tool {
-        name: "ffmpeg",
-        purpose: "Calcular BPM y volumen integrado",
-        install_hint: "apt: ffmpeg | brew: ffmpeg | winget: Gyan.FFmpeg",
-    },
-    Tool {
-        name: "bpm",
-        purpose: "Detectar BPM (paquete bpm-tools)",
-        install_hint: "apt: bpm-tools | compilar: github.com/skirge/bpm-tools",
-    },
-    Tool {
-        name: "fpcalc",
-        purpose: "Huellas Chromaprint para duplicados",
-        install_hint: "apt: libchromaprint-tools | brew: chromaprint | winget: chromaprint",
     },
 ];
 
