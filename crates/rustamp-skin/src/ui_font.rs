@@ -84,6 +84,71 @@ fn font(typeface: UiTypeface) -> Option<&'static Font> {
     }
 }
 
+/// Sustituto ASCII para un carácter que la fuente no tiene, o `None` si no
+/// hay sustituto conocido. Silkscreen (tema Pixel) solo cubre ASCII básico:
+/// sin esto "−", "▾", "×"… se dibujaban como el glifo de "no definido".
+fn ascii_substitute(ch: char) -> Option<&'static str> {
+    Some(match ch {
+        '−' | '–' | '—' | '‐' => "-",
+        '×' => "x",
+        '▾' | '▼' => "v",
+        '▴' | '▲' => "^",
+        '▸' | '▶' | '►' => ">",
+        '◂' | '◀' | '◄' => "<",
+        '…' => "...",
+        '→' => "->",
+        '←' => "<-",
+        '↻' | '⟳' => "R",
+        '•' | '·' | '●' => ".",
+        '✓' | '✔' => "v",
+        '✗' | '✕' | '✖' => "x",
+        '★' | '☆' => "*",
+        '°' => "o",
+        '“' | '”' | '«' | '»' => "\"",
+        '‘' | '’' => "'",
+        '¿' | '¡' => "",
+        'á' | 'à' | 'ä' | 'â' => "a",
+        'é' | 'è' | 'ë' | 'ê' => "e",
+        'í' | 'ì' | 'ï' | 'î' => "i",
+        'ó' | 'ò' | 'ö' | 'ô' => "o",
+        'ú' | 'ù' | 'ü' | 'û' => "u",
+        'Á' | 'À' | 'Ä' | 'Â' => "A",
+        'É' | 'È' | 'Ë' | 'Ê' => "E",
+        'Í' | 'Ì' | 'Ï' | 'Î' => "I",
+        'Ó' | 'Ò' | 'Ö' | 'Ô' => "O",
+        'Ú' | 'Ù' | 'Ü' | 'Û' => "U",
+        'ñ' => "n",
+        'Ñ' => "N",
+        'ç' => "c",
+        'Ç' => "C",
+        '\u{00a0}' => " ",
+        _ => return None,
+    })
+}
+
+fn has_glyph(font: &Font, ch: char) -> bool {
+    ch.is_whitespace() || font.lookup_glyph_index(ch) != 0
+}
+
+/// Texto con los caracteres que la fuente no tiene sustituidos por ASCII
+/// (y `?` si no hay sustituto). Se usa al medir y al dibujar.
+fn displayable<'a>(font: &Font, text: &'a str) -> std::borrow::Cow<'a, str> {
+    if text.chars().all(|ch| has_glyph(font, ch)) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if has_glyph(font, ch) {
+            out.push(ch);
+        } else if let Some(sub) = ascii_substitute(ch) {
+            out.push_str(sub);
+        } else {
+            out.push('?');
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextSize {
     /// Primary UI labels / titles.
@@ -135,6 +200,7 @@ pub fn measure_text(typeface: UiTypeface, text: &str, px: f32) -> f32 {
         return classic_bitmap::char_width((px / 7.0).ceil() as u32) as f32
             * text.chars().count() as f32;
     };
+    let text = displayable(font, text);
     let mut w = 0.0f32;
     for ch in text.chars() {
         if ch == '\n' {
@@ -156,6 +222,10 @@ pub fn truncate_text(typeface: UiTypeface, text: &str, max_pixels: u32, scale: u
     let mut out = String::new();
     let mut w = 0.0f32;
     let f = font(typeface);
+    let text = match f {
+        Some(font) => displayable(font, text),
+        None => std::borrow::Cow::Borrowed(text),
+    };
     for ch in text.chars() {
         let cw = f.map(|font| font.metrics(ch, px).advance_width).unwrap_or(6.0);
         if w + cw > budget {
@@ -246,6 +316,7 @@ fn blit_string(
         .unwrap_or(px * 0.8);
     let baseline = y + ascent;
 
+    let text = displayable(font, text);
     for ch in text.chars() {
         if ch == '\n' {
             break;
@@ -319,6 +390,62 @@ fn blit_glyph(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Caracteres no ASCII que aparecen dentro de literales de texto en el
+    /// código que pinta la UI.
+    fn non_ascii_in_string_literals(source: &str) -> Vec<char> {
+        let mut out = Vec::new();
+        for line in source.lines() {
+            let code = line.trim_start();
+            if code.starts_with("//") {
+                continue;
+            }
+            let mut in_str = false;
+            let mut prev = ' ';
+            for ch in line.chars() {
+                if ch == '"' && prev != '\\' {
+                    in_str = !in_str;
+                } else if in_str && !ch.is_ascii() && !out.contains(&ch) {
+                    out.push(ch);
+                }
+                prev = ch;
+            }
+        }
+        out
+    }
+
+    /// Todo símbolo usado en los textos de la UI debe tener glifo en la fuente
+    /// Pixel o un sustituto ASCII definido (si no, se vería como "?").
+    #[test]
+    fn every_ui_symbol_is_drawable_in_the_pixel_font() {
+        let sources = [
+            include_str!("themes/dark_studio.rs"),
+            include_str!("themes/rustamp_classic.rs"),
+            include_str!("tooltip.rs"),
+            include_str!("hit_test.rs"),
+            include_str!("../../rustamp-ui/src/app.rs"),
+        ];
+        let font = pixel_font();
+        let mut missing = Vec::new();
+        for source in sources {
+            for ch in non_ascii_in_string_literals(source) {
+                if !has_glyph(font, ch) && ascii_substitute(ch).is_none() && !missing.contains(&ch) {
+                    missing.push(ch);
+                }
+            }
+        }
+        assert!(missing.is_empty(), "sin glifo ni sustituto en la fuente Pixel: {missing:?}");
+    }
+
+    #[test]
+    fn missing_glyphs_are_substituted() {
+        let font = pixel_font();
+        assert_eq!(displayable(font, "−"), "-");
+        // "×" sí existe en Silkscreen: se deja tal cual.
+        assert_eq!(displayable(font, "1.00×"), "1.00×");
+        assert_eq!(displayable(font, "Library ▾"), "Library v");
+        assert_eq!(displayable(font, "Play"), "Play");
+    }
 
     #[test]
     fn pixel_font_baselines_align() {
