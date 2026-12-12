@@ -36,6 +36,8 @@ pub enum IconId {
     RepeatOne,
     Metronome,
     Lyrics,
+    PlaylistIcon,
+    Tools,
 }
 
 impl IconId {
@@ -64,6 +66,8 @@ impl IconId {
             IconId::RepeatOne => include_str!("../assets/icons/repeat_one.svg"),
             IconId::Metronome => include_str!("../assets/icons/metronome.svg"),
             IconId::Lyrics => include_str!("../assets/icons/lyrics.svg"),
+            IconId::PlaylistIcon => include_str!("../assets/icons/playlist.svg"),
+            IconId::Tools => include_str!("../assets/icons/tools.svg"),
         }
     }
 }

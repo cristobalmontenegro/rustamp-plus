@@ -132,7 +132,7 @@ mod layout {
     /// Fila de herramientas.
     /// Analysis comparte la fila inferior, a la derecha de Tools.
     pub const TOOLS_ROW_Y: i32 = DOCK_Y;
-    pub const TOOLS_ROW_X: i32 = PAD + DOCK_BTN_W + 6 + DOCK_BTN_W + 16 + 6 + TOOLS_BTN_W + 6;
+    pub const TOOLS_ROW_X: i32 = PAD + 3 * (DOCK_BTN_W + DOCK_GAP);
     /// Botón de reproducción hacia atrás (junto al Play).
     pub const REVERSE_BTN: i32 = 22;
     /// Botones +/− de velocidad.
@@ -145,8 +145,10 @@ mod layout {
     /// Bottom dock strip for EQ / Playlist / Settings / Tools.
     pub const DOCK_Y: i32 = 148;
     pub const DOCK_H: i32 = 20;
-    pub const DOCK_BTN_W: i32 = 56;
-    pub const TOOLS_BTN_W: i32 = 44;
+    /// EQ, Playlist y Tools: botones de icono del mismo tamaño que ⓘ.
+    pub const DOCK_BTN_W: i32 = 26;
+    pub const DOCK_GAP: i32 = 4;
+    pub const TOOLS_BTN_W: i32 = DOCK_BTN_W;
 
     // Playlist
     pub const LIST_X: i32 = 8;
@@ -588,14 +590,14 @@ impl DarkStudioTheme {
             button: SkinButton::ToggleEq,
         });
         r.push(HitRegion {
-            x: sx(layout::PAD + layout::DOCK_BTN_W + 6, s),
+            x: sx(layout::PAD + layout::DOCK_BTN_W + layout::DOCK_GAP, s),
             y: dock_y,
-            w: sx(layout::DOCK_BTN_W + 16, s),
+            w: sx(layout::DOCK_BTN_W, s),
             h: dock_h,
             button: SkinButton::TogglePlaylist,
         });
         r.push(HitRegion {
-            x: sx(layout::PAD + layout::DOCK_BTN_W + 6 + layout::DOCK_BTN_W + 16 + 6, s),
+            x: sx(layout::PAD + 2 * (layout::DOCK_BTN_W + layout::DOCK_GAP), s),
             y: dock_y,
             w: sx(layout::TOOLS_BTN_W, s),
             h: dock_h,
@@ -1536,50 +1538,29 @@ impl Theme for DarkStudioTheme {
             PANEL,
         );
 
-        let eq_bg = if ctx.eq_open { ACCENT_DIM } else { PANEL2 };
-        let pl_bg = if ctx.playlist_open { ACCENT_DIM } else { PANEL2 };
-        let eq_x = su(layout::PAD as u32, s);
-        let eq_w = su(layout::DOCK_BTN_W as u32, s);
-        let pl_x = su(layout::PAD as u32 + layout::DOCK_BTN_W as u32 + 6, s);
-        let pl_w = su(layout::DOCK_BTN_W as u32 + 16, s);
-        Self::rounded_fill(&mut img, eq_x, dock_y, eq_w, dock_h, su(5, s), eq_bg);
-        Self::rounded_fill(&mut img, pl_x, dock_y, pl_w, dock_h, su(5, s), pl_bg);
+        // EQ (texto), Playlist y Tools (iconos): mismo tamaño que ⓘ.
         let on_fg = [18, 20, 26, 255];
+        let bw = su(layout::DOCK_BTN_W as u32, s);
+        let step = su((layout::DOCK_BTN_W + layout::DOCK_GAP) as u32, s);
+        let x0 = su(layout::PAD as u32, s);
+        let eq_x = x0;
+        Self::rounded_fill(&mut img, eq_x, dock_y, bw, dock_h, su(5, s), if ctx.eq_open { ACCENT } else { PANEL2 });
         self.draw_centered(
             &mut img,
             eq_x,
             dock_y + su(4, s),
-            eq_w,
+            bw,
             "EQ",
             image::Rgba(if ctx.eq_open { on_fg } else { TEXT }),
             s,
             ui_font::TextSize::Body,
         );
-        self.draw_centered(
-            &mut img,
-            pl_x,
-            dock_y + su(4, s),
-            pl_w,
-            "Playlist",
-            image::Rgba(if ctx.playlist_open { on_fg } else { TEXT }),
-            s,
-            ui_font::TextSize::Body,
-        );
-
-        let tools_bg = if ctx.tools_open { ACCENT_DIM } else { PANEL2 };
-        let tools_x = su(layout::PAD as u32 + layout::DOCK_BTN_W as u32 + 6 + layout::DOCK_BTN_W as u32 + 16 + 6, s);
-        let tools_w = su(layout::TOOLS_BTN_W as u32, s);
-        Self::rounded_fill(&mut img, tools_x, dock_y, tools_w, dock_h, su(5, s), tools_bg);
-        self.draw_centered(
-            &mut img,
-            tools_x,
-            dock_y + su(4, s),
-            tools_w,
-            "Tools",
-            image::Rgba(if ctx.tools_open { on_fg } else { TEXT }),
-            s,
-            ui_font::TextSize::Body,
-        );
+        let isz = dock_h.saturating_sub(su(4, s)).max(8);
+        for (i, (icon, open)) in [(IconId::PlaylistIcon, ctx.playlist_open), (IconId::Tools, ctx.tools_open)].iter().enumerate() {
+            let x = x0 + step * (i as u32 + 1);
+            Self::rounded_fill(&mut img, x, dock_y, bw, dock_h, su(5, s), if *open { ACCENT } else { PANEL2 });
+            self.resources.icons.blit(&mut img, *icon, x + bw.saturating_sub(isz) / 2, dock_y + dock_h.saturating_sub(isz) / 2, isz);
+        }
 
         let gx = su(MAIN_W as u32 - layout::PAD as u32 - layout::SETTINGS_BTN as u32, s);
         Self::rounded_fill(

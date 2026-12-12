@@ -195,3 +195,4 @@ Entre comillas, las palabras del usuario.
 - `rustamp-tools`: Crate de lógica de MusicManager + binario CLI.
 - `analysis.json`: Caché de BPM/LUFS/huellas indexada por ruta absoluta.
 - `ui.json`: Persistencia de configuración de ventanas adicionales.
+| 47 | "botones de Playlist, EQ y Tools pueden achicarse a icono. Tools una herramienta, EQ se puede por ultimo dejar las dos letras y Playlist poner PL o un ícono apropiado..." / "continua trabajando y termina / deja la version probada y funcional / push, commit, release" | ✅ 0.4.0 (Dark/Pixel: EQ en letras, iconos de lista y llave; Classic ya usa TL/EQ/PL) |
