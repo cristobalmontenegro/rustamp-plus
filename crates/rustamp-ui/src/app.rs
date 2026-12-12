@@ -318,6 +318,11 @@ pub struct RustampApp {
     lyrics_error: Option<String>,
     lyrics_online: bool,
     lyrics_offsets: std::collections::BTreeMap<String, i64>,
+    /// Contador local de reproducciones y si la pista actual ya contó.
+    play_stats: rustamp_core::stats::PlayStats,
+    play_counted: bool,
+    /// El menú de ordenar muestra el submenú "Smart playlist".
+    smart_menu: bool,
     lyrics_scroll: u32,
     lyrics_content_h: u32,
     lyrics_view_h: u32,
@@ -536,6 +541,9 @@ impl RustampApp {
             lyrics_error: None,
             lyrics_online: false,
             lyrics_offsets: std::collections::BTreeMap::new(),
+            play_stats: rustamp_core::stats::PlayStats::load_from(&rustamp_core::stats::PlayStats::path()),
+            play_counted: false,
+            smart_menu: false,
             lyrics_scroll: 0,
             lyrics_content_h: 0,
             lyrics_view_h: 0,
@@ -1928,7 +1936,7 @@ impl RustampApp {
             }
             PlaylistOverlay::SortMenu => {
                 let row_h = Self::sp(18, scale);
-                let labels = sort_menu_labels(self.playlist_sort, self.sort_undo.is_some());
+                let labels = self.sort_menu_rows();
                 let panel_w = (img.width().saturating_sub(Self::sp(20, scale))).min(Self::sp(240, scale));
                 let panel_h = row_h * labels.len() as u32 + Self::sp(14, scale);
                 let px = img.width().saturating_sub(panel_w + Self::sp(8, scale));
@@ -2476,7 +2484,7 @@ impl RustampApp {
             }
             PlaylistOverlay::SortMenu => {
                 let row_h = Self::spi(18, scale);
-                let labels = sort_menu_labels(self.playlist_sort, self.sort_undo.is_some());
+                let labels = self.sort_menu_rows();
                 let win_w = self
                     .windows
                     .iter()
@@ -4301,6 +4309,7 @@ impl RustampApp {
                 self.mark_playlist_dirty();
             }
             SkinButton::PlaylistSort => {
+                self.smart_menu = false;
                 self.playlist_overlay = PlaylistOverlay::SortMenu;
                 self.mark_playlist_dirty();
             }
@@ -5204,6 +5213,7 @@ impl RustampApp {
             }
         }
         self.analysis_error = None;
+        self.play_counted = false;
         if self.lyrics.as_ref().map(|(p, _)| p) != path.as_ref() {
             self.lyrics = None;
             self.lyrics_rx = None;
@@ -6152,6 +6162,7 @@ impl ApplicationHandler<UiAction> for RustampApp {
             self.dirty_tools = true;
         }
         self.poll_lyrics();
+        self.maybe_count_play();
         if let Some(rx) = self.loudness_rx.as_ref() {
             if let Ok(result) = rx.try_recv() {
                 self.loudness_rx = None;
@@ -6966,7 +6977,166 @@ impl RustampApp {
     /// Progreso visible en esta ventana: Tools muestra la acción de
     /// biblioteca; Playlist, el análisis de la lista.
     /// Opción del menú Ordenar.
+    /// Filas del menú de ordenar (o del submenú Smart playlist).
+    fn sort_menu_rows(&self) -> Vec<(String, bool)> {
+        if self.smart_menu {
+            let (key, bpm) = self.current_key_bpm();
+            return SMART_RULES
+                .iter()
+                .map(|r| {
+                    let on = match r {
+                        SmartRule::SameKey => key.is_some(),
+                        SmartRule::SimilarBpm => bpm.is_some(),
+                        _ => true,
+                    };
+                    (r.label().to_string(), on)
+                })
+                .chain(std::iter::once(("← Back".to_string(), true)))
+                .collect();
+        }
+        let mut v = sort_menu_labels(self.playlist_sort, self.sort_undo.is_some());
+        v.push(("Smart playlist ▸".into(), true));
+        v
+    }
+
+    /// Camelot y BPM de la pista que suena (del análisis guardado).
+    fn current_key_bpm(&self) -> (Option<String>, Option<f64>) {
+        let Some(path) = self.current_track_path() else { return (None, None) };
+        self.key_bpm_of(&path)
+    }
+
+    fn key_bpm_of(&self, path: &Path) -> (Option<String>, Option<f64>) {
+        let Some(c) = self.analysis_cache.get(path) else { return (None, None) };
+        let full = c.full.as_ref();
+        (
+            full.and_then(|f| f.camelot.clone()),
+            full.and_then(|f| f.bpm).or(c.bpm.map(f64::from)),
+        )
+    }
+
+    /// Cuenta una reproducción (local) al pasar la mitad o 4 minutos.
+    fn maybe_count_play(&mut self) {
+        if self.play_counted || *self.state.playback_state.read() != PlaybackState::Playing {
+            return;
+        }
+        let pos = *self.state.position_ms.read();
+        let dur = *self.state.duration_ms.read();
+        if !rustamp_core::stats::counts_as_play(pos, dur) {
+            return;
+        }
+        self.play_counted = true;
+        if let Some(path) = self.current_track_path() {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            self.play_stats.record(&path, now);
+            let _ = self.play_stats.save_to(&rustamp_core::stats::PlayStats::path());
+        }
+    }
+
+    /// Crea una playlist nueva con las pistas que cumplen la regla. Nunca
+    /// cambia las playlists existentes.
+    fn create_smart_playlist(&mut self, rule: SmartRule) {
+        let (cur_key, cur_bpm) = self.current_key_bpm();
+        let entries: Vec<_> = self
+            .state
+            .all_library_entries()
+            .into_iter()
+            .filter(|e| e.location.as_path().is_some_and(|p| p.exists()))
+            .collect();
+        let mut no_data = 0usize;
+        let mut picked: Vec<(f64, rustamp_core::playlist::PlaylistEntry)> = Vec::new();
+        let now = std::time::SystemTime::now();
+        for e in entries {
+            let path = e.location.as_path().unwrap().to_path_buf();
+            let score = match rule {
+                SmartRule::SameKey => {
+                    let (k, _) = self.key_bpm_of(&path);
+                    match (k, cur_key.as_deref()) {
+                        (Some(k), Some(c)) if camelot_compatible(c, &k) => Some(if k == c { 0.0 } else { 1.0 }),
+                        (None, _) => {
+                            no_data += 1;
+                            None
+                        }
+                        _ => None,
+                    }
+                }
+                SmartRule::SimilarBpm => {
+                    let (_, b) = self.key_bpm_of(&path);
+                    match (b, cur_bpm) {
+                        (Some(b), Some(c)) if c > 0.0 && ((b - c) / c).abs() <= 0.06 => Some((b - c).abs()),
+                        (None, _) => {
+                            no_data += 1;
+                            None
+                        }
+                        _ => None,
+                    }
+                }
+                SmartRule::MostPlayed => {
+                    let n = self.play_stats.get(&path).count;
+                    (n > 0).then(|| -(n as f64))
+                }
+                SmartRule::NeverPlayed => (self.play_stats.get(&path).count == 0).then_some(0.0),
+                SmartRule::RecentlyAdded => std::fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| now.duration_since(t).ok())
+                    .map(|age| age.as_secs_f64())
+                    .filter(|age| *age <= 30.0 * 86_400.0),
+            };
+            if let Some(score) = score {
+                picked.push((score, e));
+            }
+        }
+        picked.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        if rule == SmartRule::MostPlayed {
+            picked.truncate(100);
+        }
+        let hint = if no_data > 0 {
+            format!(" · {no_data} without analysis left out (Analyze all to include them)")
+        } else {
+            String::new()
+        };
+        if picked.is_empty() {
+            self.status_message = format!("No tracks match \"{}\"{hint}", rule.label());
+            return;
+        }
+        let n = picked.len();
+        let name = self.state.create_playlist_with(rule.playlist_name(), picked.into_iter().map(|(_, e)| e).collect());
+        self.playlist_scroll = 0;
+        self.sort_undo = None;
+        self.playlist_sort = None;
+        let tracks = if n == 1 { "1 track".to_string() } else { format!("{n} tracks") };
+        self.status_message = format!("New playlist \"{name}\": {tracks} (other playlists unchanged){hint}");
+        self.dirty_main = true;
+    }
+
     fn sort_menu_pick(&mut self, row: usize) {
+        if self.smart_menu {
+            self.smart_menu = false;
+            match SMART_RULES.get(row) {
+                Some(rule) => {
+                    let enabled = self.sort_menu_rows().get(row).map(|(_, on)| *on).unwrap_or(false);
+                    self.smart_menu = false;
+                    if enabled {
+                        self.create_smart_playlist(*rule);
+                    } else {
+                        self.status_message = "Play a track that has been analyzed first (Track Info → Analyze)".into();
+                    }
+                }
+                None if row == SMART_RULES.len() => self.playlist_overlay = PlaylistOverlay::SortMenu,
+                None => {}
+            }
+            self.dirty_playlist = true;
+            return;
+        }
+        if row == SORT_KEYS.len() + 2 {
+            self.smart_menu = true;
+            self.playlist_overlay = PlaylistOverlay::SortMenu;
+            self.dirty_playlist = true;
+            return;
+        }
         if let Some(&key) = SORT_KEYS.get(row) {
             let asc = match self.playlist_sort {
                 Some((k, asc)) if k == key => !asc,
@@ -7544,6 +7714,59 @@ fn camelot_rank(c: &str) -> Option<f64> {
 }
 
 /// Textos del menú Ordenar (y si cada opción está disponible).
+/// Reglas de las playlists inteligentes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SmartRule {
+    SameKey,
+    SimilarBpm,
+    MostPlayed,
+    NeverPlayed,
+    RecentlyAdded,
+}
+
+const SMART_RULES: [SmartRule; 5] = [
+    SmartRule::SameKey,
+    SmartRule::SimilarBpm,
+    SmartRule::MostPlayed,
+    SmartRule::NeverPlayed,
+    SmartRule::RecentlyAdded,
+];
+
+impl SmartRule {
+    fn label(self) -> &'static str {
+        match self {
+            SmartRule::SameKey => "Key that mixes with this one",
+            SmartRule::SimilarBpm => "BPM like this one (±6%)",
+            SmartRule::MostPlayed => "Most played (top 100)",
+            SmartRule::NeverPlayed => "Never played",
+            SmartRule::RecentlyAdded => "Added in the last 30 days",
+        }
+    }
+    fn playlist_name(self) -> &'static str {
+        match self {
+            SmartRule::SameKey => "Smart · Same key",
+            SmartRule::SimilarBpm => "Smart · Same BPM",
+            SmartRule::MostPlayed => "Smart · Most played",
+            SmartRule::NeverPlayed => "Smart · Never played",
+            SmartRule::RecentlyAdded => "Smart · Recent",
+        }
+    }
+}
+
+/// Tonalidades que mezclan bien (rueda Camelot): la misma, ±1 número con
+/// la misma letra, o el mismo número con la otra letra.
+fn camelot_compatible(a: &str, b: &str) -> bool {
+    let parse = |c: &str| -> Option<(i32, char)> {
+        let c = c.trim();
+        let letter = c.chars().last()?.to_ascii_uppercase();
+        let n: i32 = c[..c.len() - 1].parse().ok()?;
+        ((1..=12).contains(&n) && matches!(letter, 'A' | 'B')).then_some((n, letter))
+    };
+    let (Some((na, la)), Some((nb, lb))) = (parse(a), parse(b)) else { return false };
+    let d = (na - nb).rem_euclid(12);
+    (la == lb && (d == 0 || d == 1 || d == 11)) || (na == nb && la != lb)
+}
+
 fn sort_menu_labels(current: Option<(SortKey, bool)>, can_undo: bool) -> Vec<(String, bool)> {
     let mut v: Vec<(String, bool)> = SORT_KEYS
         .iter()
@@ -7567,6 +7790,17 @@ fn sort_menu_labels(current: Option<(SortKey, bool)>, can_undo: bool) -> Vec<(St
 #[cfg(test)]
 mod sort_tests {
     use super::*;
+
+    #[test]
+    fn camelot_neighbours_mix() {
+        assert!(camelot_compatible("8A", "8A"));
+        assert!(camelot_compatible("8A", "9A"));
+        assert!(camelot_compatible("1B", "12B"), "la rueda da la vuelta");
+        assert!(camelot_compatible("8A", "8B"));
+        assert!(!camelot_compatible("8A", "9B"));
+        assert!(!camelot_compatible("8A", "10A"));
+        assert!(!camelot_compatible("x", "8A"));
+    }
 
     #[test]
     fn camelot_and_missing_last() {

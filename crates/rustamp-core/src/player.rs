@@ -92,6 +92,49 @@ impl PlayerStateMachine {
         name
     }
 
+    /// Todas las pistas de todas las playlists (sin repetir), para las
+    /// playlists inteligentes.
+    pub fn all_library_entries(&self) -> Vec<crate::playlist::PlaylistEntry> {
+        let working = self.playlist.read().clone();
+        let lib = self.library.read();
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        let lists = lib.list().iter().map(|n| &n.playlist).chain(std::iter::once(&working));
+        for pl in lists {
+            for e in pl.entries() {
+                if seen.insert(format!("{:?}", e.location)) {
+                    out.push(e.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Playlist nueva con estas pistas (no toca ninguna otra) y pasa a ella.
+    pub fn create_playlist_with(&self, base_name: &str, entries: Vec<crate::playlist::PlaylistEntry>) -> String {
+        let working = self.playlist.read().clone();
+        let mut lib = self.library.write();
+        let names = lib.names();
+        let mut name = base_name.to_string();
+        let mut n = 2;
+        while names.iter().any(|x| x.eq_ignore_ascii_case(&name)) {
+            name = format!("{base_name} {n}");
+            n += 1;
+        }
+        let idx = lib.create(name.clone());
+        let mut pl = crate::playlist::Playlist::new();
+        for mut e in entries {
+            e.selected = false;
+            pl.add_entry(e);
+        }
+        let _ = lib.switch_to(idx, &working);
+        lib.store_active(&pl);
+        let _ = lib.save();
+        drop(lib);
+        *self.playlist.write() = pl;
+        name
+    }
+
     /// New named playlist seeded with the current queue.
     pub fn create_playlist_from_current(&self) -> String {
         let working = self.playlist.read().clone();
