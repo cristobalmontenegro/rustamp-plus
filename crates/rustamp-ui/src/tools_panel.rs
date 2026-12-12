@@ -24,6 +24,8 @@ pub type Rect = (u32, u32, u32, u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sel {
     Tool(ToolKind),
+    /// Editor de playlists inteligentes (no toca archivos).
+    Smart,
     History,
 }
 
@@ -66,6 +68,9 @@ impl SortMode {
 pub enum Focus {
     Filter,
     Field(TagField),
+    SmartName,
+    /// Regla, segundo valor (para "entre").
+    SmartValue(usize, bool),
 }
 
 /// Tecla para la casilla con foco.
@@ -108,6 +113,25 @@ pub enum PanelAction {
     CoverRemove,
     PickCover,
     SetConvert(rustamp_tools::convert::ConvertTarget),
+    SmartNew,
+    SmartEdit(usize),
+    SmartDelete(usize),
+    SmartMatchAll(bool),
+    SmartField(usize),
+    SmartOp(usize),
+    SmartRemove(usize),
+    SmartAdd,
+    /// Guardar la regla y crear/rehacer su playlist (lo hace la app).
+    SmartSave,
+}
+
+/// Vista previa de la regla en edición (la calcula la app).
+#[derive(Debug, Clone, Default)]
+pub struct SmartPreview {
+    pub matches: usize,
+    pub no_data: usize,
+    pub titles: Vec<String>,
+    pub loading: bool,
 }
 
 enum Msg {
@@ -152,6 +176,14 @@ pub struct ToolsPanel {
     /// Guardar preferencias en disco (desactivado en tests).
     persist: bool,
     pub focus: Option<Focus>,
+    pub smart_saved: Vec<rustamp_core::smart::SmartPlaylist>,
+    pub smart_edit: rustamp_core::smart::SmartPlaylist,
+    /// Índice de la guardada que se edita (None = nueva).
+    pub smart_editing: Option<usize>,
+    pub smart_preview: SmartPreview,
+    /// La regla cambió: la app debe recalcular la vista previa.
+    pub smart_changed: bool,
+    pub smart_notice: Option<String>,
 }
 
 impl ToolsPanel {
@@ -191,7 +223,21 @@ impl ToolsPanel {
             hits: Vec::new(),
             persist: true,
             focus: None,
+            smart_saved: Vec::new(),
+            smart_edit: Self::new_smart(&[]),
+            smart_editing: None,
+            smart_preview: SmartPreview::default(),
+            smart_changed: true,
+            smart_notice: None,
         }
+    }
+
+    fn new_smart(saved: &[rustamp_core::smart::SmartPlaylist]) -> rustamp_core::smart::SmartPlaylist {
+        let mut n = saved.len() + 1;
+        while saved.iter().any(|s| s.name == format!("Smart · Lista {n}")) {
+            n += 1;
+        }
+        rustamp_core::smart::SmartPlaylist { name: format!("Smart · Lista {n}"), ..Default::default() }
     }
 
     fn save_prefs(&self) {
@@ -218,10 +264,14 @@ impl ToolsPanel {
             self.focus = None;
             return false;
         }
+        if matches!(focus, Focus::SmartName | Focus::SmartValue(..)) {
+            return self.smart_key(focus, k);
+        }
         let spec = &mut self.options.tag_edit;
         let mut text = match focus {
             Focus::Filter => spec.filter.clone(),
             Focus::Field(f) => spec.value(f).to_string(),
+            _ => return false,
         };
         match k {
             KeyIn::Text(t) => {
@@ -248,6 +298,7 @@ impl ToolsPanel {
             }
         }
         match focus {
+            Focus::SmartName | Focus::SmartValue(..) => {}
             Focus::Filter => spec.filter = text,
             Focus::Field(f) => {
                 // Escribir un valor anula "Vaciar".
@@ -258,6 +309,67 @@ impl ToolsPanel {
             }
         }
         true
+    }
+
+    fn smart_key(&mut self, focus: Focus, k: KeyIn) -> bool {
+        let edit = &mut self.smart_edit;
+        let text: &mut String = match focus {
+            Focus::SmartName => &mut edit.name,
+            Focus::SmartValue(i, second) => match edit.rules.get_mut(i) {
+                Some(r) if second => &mut r.value2,
+                Some(r) => &mut r.value,
+                None => return false,
+            },
+            _ => return false,
+        };
+        match k {
+            KeyIn::Text(t) => {
+                for ch in t.chars().filter(|c| !c.is_control()) {
+                    if text.chars().count() < 80 {
+                        text.push(ch);
+                    }
+                }
+            }
+            KeyIn::Backspace => {
+                text.pop();
+            }
+            KeyIn::Escape => {
+                self.focus = None;
+                return true;
+            }
+            KeyIn::Next => {
+                let mut order = vec![Focus::SmartName];
+                for (i, r) in self.smart_edit.rules.iter().enumerate() {
+                    if r.op.values() >= 1 {
+                        order.push(Focus::SmartValue(i, false));
+                    }
+                    if r.op.values() >= 2 {
+                        order.push(Focus::SmartValue(i, true));
+                    }
+                }
+                let i = order.iter().position(|f| *f == focus).unwrap_or(0);
+                self.focus = order.get(i + 1).copied();
+                return true;
+            }
+        }
+        if focus != Focus::SmartName {
+            self.smart_changed = true;
+        }
+        true
+    }
+
+    /// Las reglas guardadas cambiaron en disco (o al abrir).
+    pub fn set_smart_saved(&mut self, saved: Vec<rustamp_core::smart::SmartPlaylist>) {
+        self.smart_saved = saved;
+        if self.smart_editing.is_some_and(|i| i >= self.smart_saved.len()) {
+            self.smart_editing = None;
+        }
+    }
+
+    /// Tras guardar: queda en edición la guardada.
+    pub fn smart_saved_ok(&mut self, index: usize, notice: String) {
+        self.smart_editing = Some(index);
+        self.smart_notice = Some(notice);
     }
 
     pub fn busy(&self) -> bool {
@@ -345,6 +457,56 @@ impl ToolsPanel {
             PanelAction::SetConvert(t) => {
                 self.options.convert_to = t;
                 self.save_prefs();
+            }
+            PanelAction::SmartNew => {
+                self.smart_edit = Self::new_smart(&self.smart_saved);
+                self.smart_editing = None;
+                self.smart_notice = None;
+                self.smart_changed = true;
+            }
+            PanelAction::SmartEdit(i) => {
+                if let Some(sp) = self.smart_saved.get(i) {
+                    self.smart_edit = sp.clone();
+                    self.smart_editing = Some(i);
+                    self.smart_notice = None;
+                    self.smart_changed = true;
+                }
+            }
+            PanelAction::SmartDelete(_) | PanelAction::SmartSave => return Some(action),
+            PanelAction::SmartMatchAll(all) => {
+                self.smart_edit.match_all = all;
+                self.smart_changed = true;
+            }
+            PanelAction::SmartField(i) => {
+                if let Some(r) = self.smart_edit.rules.get_mut(i) {
+                    r.cycle_field(false);
+                    r.value.clear();
+                    r.value2.clear();
+                    self.smart_changed = true;
+                }
+            }
+            PanelAction::SmartOp(i) => {
+                if let Some(r) = self.smart_edit.rules.get_mut(i) {
+                    r.cycle_op(false);
+                    self.smart_changed = true;
+                }
+            }
+            PanelAction::SmartRemove(i) => {
+                if i < self.smart_edit.rules.len() {
+                    self.smart_edit.rules.remove(i);
+                    self.smart_changed = true;
+                }
+            }
+            PanelAction::SmartAdd => {
+                if self.smart_edit.rules.len() < 12 {
+                    let next = rustamp_core::smart::Field::ALL
+                        .iter()
+                        .copied()
+                        .find(|f| !self.smart_edit.rules.iter().any(|r| r.field == *f))
+                        .unwrap_or(rustamp_core::smart::Field::Genre);
+                    self.smart_edit.rules.push(rustamp_core::smart::Rule::new(next));
+                    self.smart_changed = true;
+                }
             }
             PanelAction::Select(sel) => {
                 if self.busy() {
@@ -542,6 +704,7 @@ impl ToolsPanel {
         y += sp(20);
         let row_h = sp(28);
         let mut items: Vec<(Sel, &str)> = ToolKind::ALL.iter().map(|t| (Sel::Tool(*t), t.label())).collect();
+        items.push((Sel::Smart, "Playlists inteligentes"));
         items.push((Sel::History, "Historial (deshacer)"));
         for (i, (sel, label)) in items.iter().enumerate() {
             if i == ToolKind::ALL.len() {
@@ -569,6 +732,7 @@ impl ToolsPanel {
         let mut hits: Vec<(Rect, PanelAction)> = Vec::new();
         let used = match self.sel {
             Sel::History => self.paint_history(&mut canvas, &p, &mut hits),
+            Sel::Smart => self.paint_smart(&mut canvas, &p, &mut hits),
             Sel::Tool(tool) => match self.stage {
                 Stage::Choose => self.paint_choose(&mut canvas, &p, tool, &mut hits),
                 Stage::Planning => self.paint_working(&mut canvas, &p, "Simulando… (no se modifica nada)"),
@@ -652,6 +816,12 @@ impl ToolsPanel {
             }
             (Sel::History, _) => {
                 add_left(self, img, "Actualizar", PanelAction::RefreshHistory, false);
+            }
+            (Sel::Smart, _) => {
+                add_left(self, img, "+ Nueva", PanelAction::SmartNew, false);
+                let ok = !self.smart_edit.name.trim().is_empty() && self.smart_edit.active_rules().next().is_some();
+                let label = if self.smart_editing.is_some() { "Guardar y rehacer la playlist" } else { "Guardar y crear la playlist" };
+                add_right(self, img, label, ok.then_some(PanelAction::SmartSave), true);
             }
             (Sel::Tool(_), Stage::Choose) => {
                 let ok = plan::folder_problem(&self.root).is_none();
@@ -804,6 +974,162 @@ impl ToolsPanel {
     }
 
     /// Formulario del editor de etiquetas: filtro, campos, carátula.
+    fn paint_smart(&self, c: &mut RgbaImage, p: &Painter, hits: &mut Vec<(Rect, PanelAction)>) -> u32 {
+        use rustamp_core::smart::Op;
+        let sp = |v: u32| p.sp(v);
+        let w = c.width();
+        let st = p.style;
+        let line = p.line();
+        let ih = sp(22);
+        let mut y = sp(4);
+        p.body(c, 0, y, "Playlists inteligentes", st.text);
+        y += line;
+        for t in wrap(
+            p.face,
+            "Elige reglas y se crea una playlist con las pistas que las cumplen. Se guarda y se rehace sola cuando cambian la biblioteca, el análisis o lo que escuchas. No se toca ningún archivo.",
+            p.cap_px(),
+            w,
+        ) {
+            p.caption(c, 0, y, &t, st.muted);
+            y += p.line() - sp(4);
+        }
+        y += sp(8);
+
+        // Guardadas.
+        if !self.smart_saved.is_empty() {
+            p.caption(c, 0, y, "GUARDADAS", st.muted);
+            y += p.line();
+            for (i, sp_) in self.smart_saved.iter().enumerate() {
+                let active = self.smart_editing == Some(i);
+                if active {
+                    st.paint_selected_row(c, 0, y - sp(2), w, ih + sp(4));
+                }
+                let edit_w = p.text_w("Editar") + sp(18);
+                let del_w = p.text_w("Borrar regla") + sp(18);
+                let text_w = w.saturating_sub(edit_w + del_w + sp(20));
+                p.caption(c, sp(6), y + sp(4), &fit(p.face, &format!("{} — {}", sp_.name, sp_.summary()), p.cap_px(), text_w), if active { st.accent } else { st.text });
+                let bx = w - edit_w - del_w - sp(4);
+                p.segment(c, bx, y, edit_w, ih, "Editar", active);
+                hits.push(((bx, y, edit_w, ih), PanelAction::SmartEdit(i)));
+                p.button(c, bx + edit_w + sp(4), y, del_w, ih, "Borrar regla", false);
+                hits.push(((bx + edit_w + sp(4), y, del_w, ih), PanelAction::SmartDelete(i)));
+                y += ih + sp(6);
+            }
+            y += sp(6);
+            style_divider(c, st, y, w, p);
+            y += sp(10);
+        }
+
+        let input = |c: &mut RgbaImage, x: u32, y: u32, w: u32, text: &str, placeholder: &str, focused: bool| {
+            st.paint_input(c, x, y, w, ih);
+            if focused {
+                let b = sp(1).max(1);
+                ModalStyle::fill(c, x, y + ih - b * 2, w, b * 2, st.accent);
+            }
+            let shown = if focused { format!("{text}|") } else { text.to_string() };
+            if shown.is_empty() {
+                p.caption(c, x + sp(6), y + sp(4), placeholder, st.muted);
+            } else {
+                p.caption(c, x + sp(6), y + sp(4), &fit_left(p.face, &shown, p.cap_px(), w.saturating_sub(sp(12))), st.text);
+            }
+        };
+        let edit = &self.smart_edit;
+        p.caption(c, 0, y, if self.smart_editing.is_some() { "EDITANDO" } else { "NUEVA" }, st.accent);
+        y += p.line();
+        let label_w = sp(110);
+        p.caption(c, 0, y + sp(4), "Nombre:", st.text);
+        let nw = w.saturating_sub(label_w);
+        input(c, label_w, y, nw, &edit.name, "Smart · …", self.focus == Some(Focus::SmartName));
+        hits.push(((label_w, y, nw, ih), PanelAction::Focus(Focus::SmartName)));
+        y += ih + sp(8);
+        p.caption(c, 0, y + sp(4), "Coincidir:", st.text);
+        let mut x = label_w;
+        for (label, all) in [("Todas las reglas (Y)", true), ("Alguna regla (O)", false)] {
+            let bw = p.text_w(label) + sp(20);
+            p.segment(c, x, y, bw, ih, label, edit.match_all == all);
+            hits.push(((x, y, bw, ih), PanelAction::SmartMatchAll(all)));
+            x += bw + sp(2);
+        }
+        y += ih + sp(10);
+
+        // Reglas: [campo ▸] [operador ▸] [valor] [valor 2] [✕]
+        let field_w = sp(130);
+        let op_w = sp(170);
+        let del_w = sp(26);
+        for (i, r) in edit.rules.iter().enumerate() {
+            let mut x = 0;
+            p.button(c, x, y, field_w, ih, &format!("{} ▸", r.field.label()), false);
+            hits.push(((x, y, field_w, ih), PanelAction::SmartField(i)));
+            x += field_w + sp(4);
+            p.button(c, x, y, op_w, ih, &format!("{} ▸", r.op.label()), false);
+            hits.push(((x, y, op_w, ih), PanelAction::SmartOp(i)));
+            x += op_w + sp(4);
+            let avail = w.saturating_sub(x + del_w + sp(6));
+            match r.op.values() {
+                0 => {}
+                1 => {
+                    input(c, x, y, avail, &r.value, r.field.hint(), self.focus == Some(Focus::SmartValue(i, false)));
+                    hits.push(((x, y, avail, ih), PanelAction::Focus(Focus::SmartValue(i, false))));
+                }
+                _ => {
+                    let and_w = p.text_w("y") + sp(12);
+                    let half = avail.saturating_sub(and_w) / 2;
+                    input(c, x, y, half, &r.value, r.field.hint(), self.focus == Some(Focus::SmartValue(i, false)));
+                    hits.push(((x, y, half, ih), PanelAction::Focus(Focus::SmartValue(i, false))));
+                    p.caption(c, x + half + sp(6), y + sp(4), "y", st.muted);
+                    let x2 = x + half + and_w;
+                    input(c, x2, y, half, &r.value2, "", self.focus == Some(Focus::SmartValue(i, true)));
+                    hits.push(((x2, y, half, ih), PanelAction::Focus(Focus::SmartValue(i, true))));
+                }
+            }
+            let dx = w - del_w;
+            p.button(c, dx, y, del_w, ih, "✕", false);
+            hits.push(((dx, y, del_w, ih), PanelAction::SmartRemove(i)));
+            y += ih + sp(6);
+            if r.op == Op::MixesWith {
+                p.caption(c, field_w + sp(4), y, "Camelot: la misma, ±1 número o el mismo número con la otra letra.", st.muted);
+                y += p.line();
+            }
+        }
+        let add_w = p.text_w("+ Añadir regla") + sp(20);
+        p.button(c, 0, y, add_w, ih, "+ Añadir regla", false);
+        hits.push(((0, y, add_w, ih), PanelAction::SmartAdd));
+        p.caption(c, add_w + sp(10), y + sp(4), "Clic en un campo o en el operador para cambiarlo.", st.muted);
+        y += ih + sp(12);
+
+        // Vista previa en vivo.
+        let pv = &self.smart_preview;
+        let head = if pv.loading {
+            "Calculando…".to_string()
+        } else if edit.active_rules().next().is_none() {
+            "Escribe al menos un valor para ver qué pistas entran.".to_string()
+        } else {
+            let mut t = format!("Coinciden {} pista(s)", pv.matches);
+            if pv.no_data > 0 {
+                t.push_str(&format!(" · {} sin analizar quedan fuera (Analyze en la playlist)", pv.no_data));
+            }
+            t
+        };
+        p.caption(c, 0, y, &fit(p.face, &head, p.cap_px(), w), st.accent);
+        y += p.line();
+        for t in pv.titles.iter().take(15) {
+            p.caption(c, sp(10), y, &fit(p.face, t, p.cap_px(), w - sp(10)), st.text);
+            y += p.line() - sp(4);
+        }
+        if pv.matches > 15 {
+            p.caption(c, sp(10), y, &format!("… y {} más", pv.matches - 15), st.muted);
+            y += p.line();
+        }
+        if let Some(n) = &self.smart_notice {
+            y += sp(6);
+            for t in wrap(p.face, n, p.cap_px(), w) {
+                p.caption(c, 0, y, &t, st.accent);
+                y += p.line() - sp(4);
+            }
+        }
+        y + sp(10)
+    }
+
     fn paint_tag_form(&self, c: &mut RgbaImage, p: &Painter, mut y: u32, hits: &mut Vec<(Rect, PanelAction)>) -> u32 {
         let sp = |v: u32| p.sp(v);
         let w = c.width();
@@ -1356,4 +1682,8 @@ mod tests {
         p.key(KeyIn::Text("Rock"));
         assert_eq!(p.options.tag_edit.target(TagField::Genre), Some(Some("Rock".into())), "escribir anula Vaciar");
     }
+}
+
+fn style_divider(c: &mut RgbaImage, st: &ModalStyle, y: u32, w: u32, p: &Painter) {
+    st.paint_divider(c, 0, y, w, p.sp(1).max(1));
 }

@@ -322,6 +322,11 @@ pub struct RustampApp {
     lyrics_offsets: std::collections::BTreeMap<String, i64>,
     /// Contador local de reproducciones y si la pista actual ya contó.
     play_stats: rustamp_core::stats::PlayStats,
+    /// Datos de la biblioteca para las reglas inteligentes (se recalculan al cambiar).
+    smart_facts: Option<std::sync::Arc<Vec<(rustamp_core::playlist::PlaylistEntry, rustamp_core::smart::Facts)>>>,
+    smart_facts_rx: Option<std::sync::mpsc::Receiver<Vec<(rustamp_core::playlist::PlaylistEntry, rustamp_core::smart::Facts)>>>,
+    /// Rehacer las playlists inteligentes guardadas cuando lleguen los datos.
+    smart_refresh_pending: bool,
     play_counted: bool,
     /// El menú de ordenar muestra el submenú "Smart playlist".
     smart_menu: bool,
@@ -546,6 +551,9 @@ impl RustampApp {
             lyrics_analyze: false,
             lyrics_offsets: std::collections::BTreeMap::new(),
             play_stats: rustamp_core::stats::PlayStats::load_from(&rustamp_core::stats::PlayStats::path()),
+            smart_facts: None,
+            smart_facts_rx: None,
+            smart_refresh_pending: true,
             play_counted: false,
             smart_menu: false,
             lyrics_scroll: 0,
@@ -648,6 +656,7 @@ impl RustampApp {
             pending_cover_image_rx: None,
         };
         app.apply_session(SessionState::load());
+        app.tools_panel.set_smart_saved(rustamp_core::smart::load_from(&rustamp_core::smart::store_path()));
         app
     }
 
@@ -5407,6 +5416,7 @@ impl RustampApp {
         };
         self.batch_analysis_rx = None;
         self.batch_analysis_running = false;
+        self.invalidate_smart();
         self.batch_progress = None;
         self.batch_analysis_progress = (analyzed, total);
         self.status_message = summary.unwrap_or_else(|| format!("Análisis: {analyzed}/{total}"));
@@ -5444,6 +5454,7 @@ impl RustampApp {
             Ok(full) => {
                 self.analysis_cache.insert_full(&path, full.clone());
                 self.dirty_playlist = true;
+                self.invalidate_smart();
                 if is_current {
                     let bpm = full.bpm;
                     let lufs = full.lufs;
@@ -5722,6 +5733,7 @@ impl RustampApp {
 
         if removed > 0 || added > 0 {
             self.state.persist_library();
+            self.invalidate_smart();
         }
         self.status_message = format!(
             "Rescan: {removed} eliminada(s), {added} añadida(s)"
@@ -6232,6 +6244,7 @@ impl ApplicationHandler<UiAction> for RustampApp {
         }
         self.poll_lyrics();
         self.maybe_count_play();
+        self.poll_smart();
         if let Some(rx) = self.loudness_rx.as_ref() {
             if let Ok(result) = rx.try_recv() {
                 self.loudness_rx = None;
@@ -7157,7 +7170,197 @@ impl RustampApp {
                 .unwrap_or(0);
             self.play_stats.record(&path, now);
             let _ = self.play_stats.save_to(&rustamp_core::stats::PlayStats::path());
+            self.invalidate_smart();
         }
+    }
+
+    /// Cambió algo que usan las reglas: recalcular y rehacer las guardadas.
+    fn invalidate_smart(&mut self) {
+        self.smart_facts = None;
+        self.tools_panel.smart_changed = true;
+        if !self.tools_panel.smart_saved.is_empty() {
+            self.smart_refresh_pending = true;
+        }
+    }
+
+    fn smart_editor_open(&self) -> bool {
+        self.tools_panel.sel == crate::tools_panel::Sel::Smart
+            && self.windows.iter().any(|(_, ws)| ws.kind == WinKind::Tools && ws.visible)
+    }
+
+    /// Datos para las reglas, la vista previa y el rehacer automático.
+    fn poll_smart(&mut self) {
+        if let Some(rx) = &self.smart_facts_rx {
+            match rx.try_recv() {
+                Ok(facts) => {
+                    self.smart_facts_rx = None;
+                    self.smart_facts = Some(std::sync::Arc::new(facts));
+                    self.tools_panel.smart_changed = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(_) => self.smart_facts_rx = None,
+            }
+        }
+        let editor = self.smart_editor_open();
+        let need = self.smart_refresh_pending && !self.tools_panel.smart_saved.is_empty()
+            || editor && self.tools_panel.smart_changed;
+        if !need {
+            return;
+        }
+        let Some(facts) = self.smart_facts.clone() else {
+            if self.smart_facts_rx.is_none() {
+                let entries = self.state.all_library_entries();
+                let stats = self.play_stats.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.smart_facts_rx = Some(rx);
+                let _ = std::thread::Builder::new()
+                    .name("smart-facts".into())
+                    .spawn(move || {
+                        let _ = tx.send(gather_smart_facts(entries, &stats));
+                    });
+                if editor {
+                    self.tools_panel.smart_preview.loading = true;
+                    self.dirty_tools = true;
+                }
+            }
+            return;
+        };
+        let now = unix_now();
+        if editor && self.tools_panel.smart_changed {
+            self.tools_panel.smart_changed = false;
+            let rule = &self.tools_panel.smart_edit;
+            let mut pv = crate::tools_panel::SmartPreview::default();
+            for (e, f) in facts.iter() {
+                match rule.evaluate(f, now) {
+                    rustamp_core::smart::Verdict::Yes => {
+                        pv.matches += 1;
+                        if pv.titles.len() < 15 {
+                            pv.titles.push(e.display_title());
+                        }
+                    }
+                    rustamp_core::smart::Verdict::NoData => pv.no_data += 1,
+                    rustamp_core::smart::Verdict::No => {}
+                }
+            }
+            self.tools_panel.smart_preview = pv;
+            self.dirty_tools = true;
+        }
+        if self.smart_refresh_pending {
+            self.smart_refresh_pending = false;
+            let saved = self.tools_panel.smart_saved.clone();
+            let mut changed = 0;
+            for sp in &saved {
+                let entries = smart_matches(sp, &facts, now);
+                if self.smart_playlist_differs(&sp.name, &entries)
+                    && self.state.replace_playlist_entries(&sp.name, entries)
+                {
+                    changed += 1;
+                }
+            }
+            if changed > 0 {
+                self.dirty_playlist = true;
+                self.dirty_main = true;
+                tracing::info!(target: "rustamp_ui", changed, "smart playlists refreshed");
+            }
+        }
+    }
+
+    fn smart_playlist_differs(&self, name: &str, entries: &[rustamp_core::playlist::PlaylistEntry]) -> bool {
+        let lib = self.state.library.read();
+        let Some(idx) = lib.names().iter().position(|n| n == name) else { return false };
+        let current: Vec<rustamp_core::media_location::MediaLocation> = if idx == lib.active_index() {
+            self.state.playlist.read().entries().iter().map(|e| e.location.clone()).collect()
+        } else {
+            lib.list()[idx].playlist.entries().iter().map(|e| e.location.clone()).collect()
+        };
+        current.len() != entries.len() || current.iter().zip(entries).any(|(a, b)| *a != b.location)
+    }
+
+    /// Guardar la regla en edición y crear o rehacer su playlist.
+    fn smart_save(&mut self) {
+        let mut rule = self.tools_panel.smart_edit.clone();
+        rule.name = rule.name.trim().to_string();
+        if rule.name.is_empty() {
+            return;
+        }
+        let editing = self.tools_panel.smart_editing;
+        if self.tools_panel.smart_saved.iter().enumerate().any(|(i, s)| s.name == rule.name && Some(i) != editing) {
+            self.tools_panel.smart_notice = Some(format!("Ya hay una regla llamada «{}». Elige otro nombre.", rule.name));
+            return;
+        }
+        let facts = match self.smart_facts.clone() {
+            Some(f) => f,
+            None => {
+                let f = std::sync::Arc::new(gather_smart_facts(self.state.all_library_entries(), &self.play_stats));
+                self.smart_facts = Some(f.clone());
+                f
+            }
+        };
+        let entries = smart_matches(&rule, &facts, unix_now());
+        let n = entries.len();
+        let mut saved = self.tools_panel.smart_saved.clone();
+        // Si cambió el nombre, la playlist de antes pasa a llamarse como la nueva.
+        if let Some(old) = editing.and_then(|i| saved.get(i)).map(|s| s.name.clone()) {
+            if old != rule.name {
+                let idx = self.state.library.read().names().iter().position(|x| *x == old);
+                if let Some(idx) = idx {
+                    if let Ok(new_name) = self.state.rename_playlist(idx, &rule.name) {
+                        rule.name = new_name;
+                    }
+                }
+            }
+        }
+        let existed = self.state.replace_playlist_entries(&rule.name, entries.clone());
+        if !existed {
+            rule.name = self.state.create_playlist_with(&rule.name, entries);
+            self.playlist_scroll = 0;
+        }
+        let index = match editing {
+            Some(i) if i < saved.len() => {
+                saved[i] = rule.clone();
+                i
+            }
+            _ => {
+                saved.push(rule.clone());
+                saved.len() - 1
+            }
+        };
+        if let Err(e) = rustamp_core::smart::save_to(&rustamp_core::smart::store_path(), &saved) {
+            self.tools_panel.smart_notice = Some(format!("No se pudo guardar la regla: {e}"));
+            return;
+        }
+        self.tools_panel.smart_edit = rule.clone();
+        self.tools_panel.set_smart_saved(saved);
+        let verb = if existed { "rehecha" } else { "creada" };
+        self.tools_panel.smart_saved_ok(
+            index,
+            format!("Guardada. Playlist «{}» {verb} con {n} pista(s); se actualizará sola.", rule.name),
+        );
+        self.status_message = format!("Smart playlist \"{}\": {n} track(s)", rule.name);
+        self.dirty_playlist = true;
+        self.dirty_main = true;
+    }
+
+    fn smart_delete(&mut self, i: usize) {
+        let mut saved = self.tools_panel.smart_saved.clone();
+        if i >= saved.len() {
+            return;
+        }
+        let gone = saved.remove(i);
+        if let Err(e) = rustamp_core::smart::save_to(&rustamp_core::smart::store_path(), &saved) {
+            self.tools_panel.smart_notice = Some(format!("No se pudo guardar: {e}"));
+            return;
+        }
+        self.tools_panel.set_smart_saved(saved);
+        if self.tools_panel.smart_editing == Some(i) {
+            self.tools_panel.smart_editing = None;
+        } else if let Some(e) = self.tools_panel.smart_editing.filter(|e| *e > i) {
+            self.tools_panel.smart_editing = Some(e - 1);
+        }
+        self.tools_panel.smart_notice = Some(format!(
+            "Regla «{}» borrada. Su playlist queda como una normal (ya no se actualiza); bórrala desde la lista de playlists si no la quieres.",
+            gone.name
+        ));
     }
 
     /// Crea una playlist nueva con las pistas que cumplen la regla. Nunca
@@ -7379,6 +7582,8 @@ impl RustampApp {
                     self.pending_cover_image_rx = Some(self.dialog.request_image_channel());
                 }
             }
+            Some(PanelAction::SmartSave) => self.smart_save(),
+            Some(PanelAction::SmartDelete(i)) => self.smart_delete(i),
             _ => {}
         }
         self.dirty_tools = true;
@@ -7887,18 +8092,8 @@ impl SmartRule {
     }
 }
 
-/// Tonalidades que mezclan bien (rueda Camelot): la misma, ±1 número con
-/// la misma letra, o el mismo número con la otra letra.
 fn camelot_compatible(a: &str, b: &str) -> bool {
-    let parse = |c: &str| -> Option<(i32, char)> {
-        let c = c.trim();
-        let letter = c.chars().last()?.to_ascii_uppercase();
-        let n: i32 = c[..c.len() - 1].parse().ok()?;
-        ((1..=12).contains(&n) && matches!(letter, 'A' | 'B')).then_some((n, letter))
-    };
-    let (Some((na, la)), Some((nb, lb))) = (parse(a), parse(b)) else { return false };
-    let d = (na - nb).rem_euclid(12);
-    (la == lb && (d == 0 || d == 1 || d == 11)) || (na == nb && la != lb)
+    rustamp_core::smart::camelot_compatible(a, b)
 }
 
 fn sort_menu_labels(current: Option<(SortKey, bool)>, can_undo: bool) -> Vec<(String, bool)> {
@@ -7994,6 +8189,71 @@ fn batch_lyrics(
     }
     if failed > 0 {
         out.push_str(&format!(", {failed} con error"));
+    }
+    out
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Pistas de la biblioteca que cumplen la regla, en el orden de la biblioteca.
+fn smart_matches(
+    rule: &rustamp_core::smart::SmartPlaylist,
+    facts: &[(rustamp_core::playlist::PlaylistEntry, rustamp_core::smart::Facts)],
+    now: u64,
+) -> Vec<rustamp_core::playlist::PlaylistEntry> {
+    facts
+        .iter()
+        .filter(|(_, f)| rule.evaluate(f, now) == rustamp_core::smart::Verdict::Yes)
+        .map(|(e, _)| e.clone())
+        .collect()
+}
+
+/// Lee etiquetas, análisis, escuchas y fecha de cada pista (en un hilo).
+fn gather_smart_facts(
+    entries: Vec<rustamp_core::playlist::PlaylistEntry>,
+    stats: &rustamp_core::stats::PlayStats,
+) -> Vec<(rustamp_core::playlist::PlaylistEntry, rustamp_core::smart::Facts)> {
+    let cache = rustamp_tools::cache::AnalysisCache::load();
+    let mut out = Vec::with_capacity(entries.len());
+    for e in entries {
+        let Some(path) = e.location.as_path().map(Path::to_path_buf) else { continue };
+        let Ok(meta) = std::fs::metadata(&path) else { continue };
+        let added = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs());
+        let stat = stats.get(&path);
+        let mut f = rustamp_core::smart::Facts {
+            play_count: stat.count,
+            last_played: (stat.count > 0 && stat.last > 0).then_some(stat.last),
+            added,
+            ..Default::default()
+        };
+        if let Some(t) = e.location.as_cue() {
+            f.artist = t.artist().map(str::to_string);
+            f.genre = t.genre.clone();
+            f.year = t.date.as_deref().and_then(|d| d.get(..4)).and_then(|y| y.parse().ok());
+            f.duration_s = t.duration_ms().map(|ms| ms as f64 / 1000.0);
+        } else {
+            if let Ok(tags) = rustamp_tools::tags::Tags::read(&path) {
+                f.artist = tags.artist.or(tags.album_artist);
+                f.genre = tags.genre;
+                f.year = tags.year.map(|y| y as i32);
+            }
+            if let Some(full) = cache.get_full(&path) {
+                f.bpm = full.bpm;
+                f.key = full.camelot.clone();
+                f.lufs = full.lufs;
+                f.duration_s = Some(full.duration_s);
+            }
+            if f.duration_s.is_none() {
+                f.duration_s = e.duration_ms.map(|ms| ms as f64 / 1000.0);
+            }
+        }
+        out.push((e, f));
     }
     out
 }

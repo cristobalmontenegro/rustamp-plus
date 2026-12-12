@@ -11,6 +11,7 @@ pub mod metadata;
 pub mod player;
 pub mod playlist;
 pub mod session;
+pub mod smart;
 pub mod stats;
 pub mod sync;
 

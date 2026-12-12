@@ -135,6 +135,38 @@ impl PlayerStateMachine {
         name
     }
 
+    /// Rehace el contenido de una playlist (inteligente) por nombre. Si es la
+    /// que está a la vista, se conserva la pista actual si sigue en la lista.
+    /// Devuelve false si no existe.
+    pub fn replace_playlist_entries(&self, name: &str, entries: Vec<crate::playlist::PlaylistEntry>) -> bool {
+        let mut lib = self.library.write();
+        let Some(idx) = lib.names().iter().position(|n| n == name) else {
+            return false;
+        };
+        let mut pl = crate::playlist::Playlist::new();
+        for mut e in entries {
+            e.selected = false;
+            pl.add_entry(e);
+        }
+        if idx == lib.active_index() {
+            let mut working = self.playlist.write();
+            let current = working.current_index().and_then(|i| working.entries().get(i)).map(|e| e.location.clone());
+            if let Some(loc) = current {
+                if let Some(i) = pl.entries().iter().position(|e| e.location == loc) {
+                    pl.set_current(i);
+                }
+            }
+            pl.set_shuffle(working.shuffle());
+            *working = pl.clone();
+            drop(working);
+            lib.store_active(&pl);
+        } else {
+            lib.set_playlist(idx, pl);
+        }
+        let _ = lib.save();
+        true
+    }
+
     /// New named playlist seeded with the current queue.
     pub fn create_playlist_from_current(&self) -> String {
         let working = self.playlist.read().clone();

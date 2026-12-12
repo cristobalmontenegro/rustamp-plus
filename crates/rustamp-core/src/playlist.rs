@@ -657,6 +657,13 @@ impl PlaylistLibrary {
         (idx, name)
     }
 
+    /// Sustituye el contenido de una playlist que no está activa.
+    pub fn set_playlist(&mut self, index: usize, playlist: Playlist) {
+        if let Some(slot) = self.playlists.get_mut(index) {
+            slot.playlist = playlist;
+        }
+    }
+
     /// Persist `working` into the active slot (call before switch / save).
     pub fn store_active(&mut self, working: &Playlist) {
         let i = self.active_index();
