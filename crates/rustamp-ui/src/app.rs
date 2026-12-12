@@ -1132,11 +1132,10 @@ impl RustampApp {
         if kind != WinKind::Main {
             use winit::platform::windows::WindowAttributesExtWindows;
             use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            if let Some(RawWindowHandle::Win32(h)) = self
+            let raw = self
                 .main_window()
-                .and_then(|w| w.window_handle().ok())
-                .map(|h| h.as_raw())
-            {
+                .and_then(|w| w.window_handle().ok().map(|h| h.as_raw()));
+            if let Some(RawWindowHandle::Win32(h)) = raw {
                 attrs = attrs.with_owner_window(h.hwnd.get());
             }
         }
