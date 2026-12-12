@@ -61,6 +61,8 @@ pub enum OnlineView<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum InfoAction {
     Analyze,
+    /// Clic en la carátula (doble clic = verla en grande).
+    Cover,
     ShowInFolder,
     ToggleOnline,
     OpenUrl(String),
@@ -112,6 +114,7 @@ pub fn paint(
     info: Option<&TrackInfo>,
     analysis: AnalysisView<'_>,
     online: OnlineView<'_>,
+    playback: &[(String, String)],
 ) -> InfoLayout {
     let s = scale.max(1);
     let sp = |v: u32| v * s / 100;
@@ -130,10 +133,12 @@ pub fn paint(
 
     // --- Cabecera: carátula + título/artista/álbum ---
     let cover_sz = sp(COVER);
+    let mut cover_rect: Option<Rect> = None;
     match info.and_then(|i| i.cover.as_ref()) {
         Some(cover) => {
             let scaled = image::imageops::resize(cover, cover_sz, cover_sz, image::imageops::FilterType::Triangle);
             image::imageops::overlay(&mut canvas, &scaled, pad as i64, y as i64);
+            cover_rect = Some((pad, y, cover_sz, cover_sz));
         }
         None => {
             ModalStyle::fill(&mut canvas, pad, y, cover_sz, cover_sz, style.input_bg);
@@ -166,6 +171,9 @@ pub fn paint(
     let bw = sp(86);
     let bh = sp(20);
     let mut actions: Vec<(Rect, InfoAction)> = Vec::new();
+    if let Some(r) = cover_rect {
+        actions.push((r, InfoAction::Cover));
+    }
     if can_run {
         style.paint_button(&mut canvas, tx, by, bw, bh, false);
         let label = "Analyze";
@@ -208,6 +216,9 @@ pub fn paint(
         .filter(|(_, v)| !v.is_empty())
         .collect();
     section(&mut canvas, &mut y, "Credits", &tag_credits);
+
+    // Lo que el reproductor aplica ahora (normalize, transponer).
+    section(&mut canvas, &mut y, "Playback", playback);
 
     if let AnalysisView::Ready(a) = &analysis {
         let mut tempo = Vec::new();

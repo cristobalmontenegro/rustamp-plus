@@ -22,6 +22,10 @@ pub struct OutputConverter {
     /// When true the tempo changes but the pitch stays constant
     /// (time-stretch instead of plain resampling).
     pitch_lock: bool,
+    /// Transposición en semitonos (−12…+12), independiente de la velocidad.
+    semitones: f64,
+    /// Calidad del time-stretch (WSOLA).
+    quality: StretchQuality,
     kernel: RateKernel,
     /// Time-stretch stage (only used with `pitch_lock`).
     stretcher: Option<TimeStretcher>,
@@ -36,6 +40,45 @@ pub struct OutputConverter {
     flushed: bool,
 }
 
+
+/// Calidad del time-stretch: segmentos más largos y búsqueda más fina suenan
+/// más limpios en música sostenida, a cambio de más CPU y algo de "eco" en
+/// golpes secos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StretchQuality {
+    Fast,
+    #[default]
+    Normal,
+    High,
+}
+
+impl StretchQuality {
+    pub fn from_index(i: u8) -> Self {
+        match i {
+            0 => Self::Fast,
+            2 => Self::High,
+            _ => Self::Normal,
+        }
+    }
+    pub fn index(self) -> u8 {
+        match self {
+            Self::Fast => 0,
+            Self::Normal => 1,
+            Self::High => 2,
+        }
+    }
+    /// (segmento ms, tolerancia ms, paso de búsqueda en frames)
+    fn params(self) -> (f64, f64, usize) {
+        match self {
+            Self::Fast => (0.030, 0.006, 4),
+            Self::Normal => (0.040, 0.010, 2),
+            Self::High => (0.060, 0.015, 1),
+        }
+    }
+}
+
+/// Transposición permitida (semitonos).
+pub const MAX_SEMITONES: f64 = 12.0;
 
 /// Velocidad mínima (0× sería pausa) y máxima de reproducción.
 pub const MIN_RATE: f64 = 0.10;
@@ -56,6 +99,8 @@ struct TimeStretcher {
     frame: usize,
     hop_out: usize,
     tolerance: usize,
+    /// Paso de la búsqueda de encaje (1 = cada frame).
+    search_step: u64,
     window: Vec<f32>,
     /// Entrada pendiente (intercalada) y su posición absoluta en frames.
     input: Vec<f32>,
@@ -69,13 +114,14 @@ struct TimeStretcher {
 }
 
 impl TimeStretcher {
-    fn new(rate: f64, channels: usize, sample_rate: u32) -> Option<Self> {
+    fn new(rate: f64, channels: usize, sample_rate: u32, quality: StretchQuality) -> Option<Self> {
         let channels = channels.max(1);
         let rate = rate.clamp(MIN_RATE, MAX_RATE);
         let sr = sample_rate.max(8_000) as usize;
-        let frame = ((sr as f64 * 0.04) as usize / 2 * 2).max(64);
+        let (seg, tol, search_step) = quality.params();
+        let frame = ((sr as f64 * seg) as usize / 2 * 2).max(64);
         let hop_out = frame / 2;
-        let tolerance = (sr as f64 * 0.010) as usize;
+        let tolerance = (sr as f64 * tol) as usize;
         // Hann periódica: con salto frame/2 las ventanas suman exactamente 1.
         let window = (0..frame)
             .map(|i| {
@@ -89,6 +135,7 @@ impl TimeStretcher {
             frame,
             hop_out,
             tolerance,
+            search_step: search_step as u64,
             window,
             input: Vec::new(),
             input_start: 0,
@@ -152,7 +199,7 @@ impl TimeStretcher {
                 best_score = score;
                 best = cand;
             }
-            cand += 2;
+            cand += self.search_step;
         }
         best
     }
@@ -327,6 +374,8 @@ impl OutputConverter {
             dst_ch: 0,
             rate: 1.0,
             pitch_lock: false,
+            semitones: 0.0,
+            quality: StretchQuality::Normal,
             kernel: RateKernel::Identity,
             stretcher: None,
             varispeed: Varispeed::new(1, 44_100, 1.0),
@@ -346,19 +395,74 @@ impl OutputConverter {
         self.src_rate.max(1)
     }
 
+    /// Factor de tono de la transposición (2^(st/12)).
+    fn pitch_factor(&self) -> f64 {
+        2f64.powf(self.semitones / 12.0)
+    }
+
+    /// Reparto entre etapas: (tempo del stretcher, paso de la varispeed).
+    /// La varispeed cambia tono y tempo a la vez; el stretcher solo tempo.
+    /// Velocidad final = tempo × paso; tono final = paso.
+    fn stage_rates(&self) -> (Option<f64>, f64) {
+        let p = self.pitch_factor();
+        let step = if self.pitch_lock { p } else { self.rate * p };
+        let needs_stretch = self.pitch_lock || (p - 1.0).abs() > 1e-9;
+        (needs_stretch.then(|| self.rate / step), step)
+    }
+
+    /// Aplica el reparto de etapas en caliente (crea o quita el stretcher
+    /// solo cuando hace falta).
+    fn update_stages(&mut self) {
+        let (tempo, step) = self.stage_rates();
+        match (tempo, self.stretcher.as_mut()) {
+            (Some(t), Some(st)) => st.set_rate(t),
+            (Some(t), None) => {
+                self.stretcher = TimeStretcher::new(t, self.dst_ch.max(1), self.src_rate, self.quality);
+            }
+            (None, Some(_)) => self.stretcher = None,
+            (None, None) => {}
+        }
+        self.varispeed.set_target(step);
+    }
+
     /// Enable/disable pitch lock (tempo changes, pitch stays constant).
     pub fn set_pitch_lock(&mut self, enabled: bool) -> bool {
         if self.pitch_lock == enabled {
             return self.pitch_lock;
         }
         self.pitch_lock = enabled;
-        self.stretcher = if enabled {
-            TimeStretcher::new(self.rate, self.dst_ch.max(1), self.src_rate)
-        } else {
-            None
-        };
-        self.varispeed.reset();
+        self.update_stages();
         self.pitch_lock
+    }
+
+    /// Transposición en semitonos (−12…+12, pasos libres). No cambia la
+    /// velocidad.
+    pub fn set_transpose(&mut self, semitones: f64) -> f64 {
+        let st = semitones.clamp(-MAX_SEMITONES, MAX_SEMITONES);
+        if (self.semitones - st).abs() > 1e-9 {
+            self.semitones = st;
+            self.update_stages();
+        }
+        self.semitones
+    }
+
+    pub fn transpose(&self) -> f64 {
+        self.semitones
+    }
+
+    /// Calidad del time-stretch (se aplica rehaciendo el stretcher).
+    pub fn set_quality(&mut self, quality: StretchQuality) {
+        if self.quality == quality {
+            return;
+        }
+        self.quality = quality;
+        if let (Some(t), Some(_)) = (self.stage_rates().0, self.stretcher.as_ref()) {
+            self.stretcher = TimeStretcher::new(t, self.dst_ch.max(1), self.src_rate, quality);
+        }
+    }
+
+    pub fn quality(&self) -> StretchQuality {
+        self.quality
     }
 
     /// Whether pitch lock is enabled.
@@ -375,10 +479,7 @@ impl OutputConverter {
             return self.rate;
         }
         self.rate = rate;
-        self.varispeed.set_target(rate);
-        if let Some(stretcher) = self.stretcher.as_mut() {
-            stretcher.set_rate(rate);
-        }
+        self.update_stages();
         self.rate
     }
 
@@ -403,10 +504,9 @@ impl OutputConverter {
         self.dst_ch = dst_ch;
         self.reset_buffers();
         // El stretcher depende de la frecuencia de origen (tamaño de segmento).
-        if self.pitch_lock {
-            self.stretcher = TimeStretcher::new(self.rate, dst_ch, src_rate);
-        }
-        self.varispeed = Varispeed::new(dst_ch, src_rate, self.rate);
+        let (tempo, step) = self.stage_rates();
+        self.stretcher = tempo.and_then(|t| TimeStretcher::new(t, dst_ch, src_rate, self.quality));
+        self.varispeed = Varispeed::new(dst_ch, src_rate, step);
         if same_format {
             match &mut self.kernel {
                 RateKernel::Identity => {}
@@ -478,14 +578,12 @@ impl OutputConverter {
         // Primero lo que pide el kernel (a la frecuencia de origen) y luego
         // cuánto origen necesita la etapa de velocidad para producirlo.
         let kernel_want = self.kernel_frames_wanted(out_frames_needed);
-        if self.pitch_lock {
-            if let Some(stretcher) = self.stretcher.as_ref() {
-                // Ya descuenta lo que el stretcher tiene pendiente.
-                return stretcher.src_frames_wanted(kernel_want);
-            }
-            return kernel_want;
+        let vs_want = self.varispeed.src_frames_wanted(kernel_want);
+        match self.stretcher.as_ref() {
+            // Ya descuenta lo que el stretcher tiene pendiente.
+            Some(stretcher) => stretcher.src_frames_wanted(vs_want),
+            None => vs_want,
         }
-        self.varispeed.src_frames_wanted(kernel_want)
     }
 
     /// Frames (a la frecuencia de origen, tras la etapa de velocidad) que el
@@ -519,17 +617,20 @@ impl OutputConverter {
         // de abajo lo lleva a la del dispositivo.
         // Etapa de velocidad, siempre activa (a 1.0× es transparente) para que
         // pasar por 1.00× no cambie de camino ni pierda lo que hay en curso.
-        let remapped = match (self.pitch_lock, self.stretcher.as_mut()) {
-            (true, Some(stretcher)) => {
+        // Stretcher (si hace falta: pitch fijo o transposición) y luego la
+        // varispeed (a 1.0× es una copia).
+        let stretched = match self.stretcher.as_mut() {
+            Some(stretcher) => {
                 let mut out = Vec::with_capacity(remapped.len());
                 stretcher.process(&remapped, &mut out);
                 out
             }
-            _ => {
-                let mut out = Vec::with_capacity(remapped.len() + 16);
-                self.varispeed.process(&remapped, &mut out);
-                out
-            }
+            None => remapped,
+        };
+        let remapped = {
+            let mut out = Vec::with_capacity(stretched.len() + 16);
+            self.varispeed.process(&stretched, &mut out);
+            out
         };
 
         match &mut self.kernel {
@@ -915,5 +1016,95 @@ mod tests {
         assert!(c.available() > 0);
         c.configure(44100, 1, 48000, 1);
         assert_eq!(c.available(), 0);
+    }
+
+    /// Frecuencia por cruces por cero (solo el tramo central, mono).
+    fn freq_of(mono: &[f32], rate: u32) -> f64 {
+        let a = mono.len() / 4;
+        let b = mono.len() * 3 / 4;
+        let part = &mono[a..b];
+        let mut crossings = Vec::new();
+        for i in 1..part.len() {
+            if part[i - 1] < 0.0 && part[i] >= 0.0 {
+                let f = part[i - 1] / (part[i - 1] - part[i]);
+                crossings.push(i as f64 - 1.0 + f as f64);
+            }
+        }
+        let n = crossings.len() - 1;
+        n as f64 * rate as f64 / (crossings[n] - crossings[0])
+    }
+
+    /// Pasa el tono por el conversor en trozos (como el motor).
+    fn run(rate: f64, lock: bool, semis: f64, q: StretchQuality) -> (Vec<f32>, usize) {
+        let sr = 44_100;
+        let src = sine(sr as usize * 4, sr, 440.0);
+        let mut c = OutputConverter::new();
+        c.set_quality(q);
+        c.set_rate(rate);
+        c.set_pitch_lock(lock);
+        c.set_transpose(semis);
+        c.configure(sr, 1, sr, 1);
+        let mut out = Vec::new();
+        for chunk in src.chunks(1024) {
+            c.push_src(chunk);
+            out.extend(c.take(c.available()));
+        }
+        c.flush();
+        out.extend(c.take(c.available()));
+        (out, src.len())
+    }
+
+    fn check(rate: f64, lock: bool, semis: f64, q: StretchQuality, want_hz: f64, want_len: f64) {
+        let (out, n) = run(rate, lock, semis, q);
+        let hz = freq_of(&out, 44_100);
+        let len = out.len() as f64 / n as f64;
+        assert!((hz - want_hz).abs() / want_hz < 0.01, "rate {rate} lock {lock} st {semis} {q:?}: {hz:.1} Hz, quería {want_hz}");
+        assert!((len - want_len).abs() < 0.03, "rate {rate} lock {lock} st {semis}: largo {len:.3}, quería {want_len:.3}");
+    }
+
+    #[test]
+    fn pitch_lock_keeps_tone_at_08_and_125() {
+        for q in [StretchQuality::Fast, StretchQuality::Normal, StretchQuality::High] {
+            check(0.8, true, 0.0, q, 440.0, 1.0 / 0.8);
+            check(1.25, true, 0.0, q, 440.0, 1.0 / 1.25);
+        }
+    }
+
+    #[test]
+    fn without_lock_speed_changes_tone() {
+        check(1.25, false, 0.0, StretchQuality::Normal, 550.0, 0.8);
+        check(0.8, false, 0.0, StretchQuality::Normal, 352.0, 1.25);
+    }
+
+    #[test]
+    fn transpose_octave_doubles_frequency_same_length() {
+        check(1.0, false, 12.0, StretchQuality::Normal, 880.0, 1.0);
+        check(1.0, true, 12.0, StretchQuality::Normal, 880.0, 1.0);
+        check(1.0, true, -12.0, StretchQuality::Normal, 220.0, 1.0);
+        // Velocidad y transposición son independientes.
+        check(1.25, true, 12.0, StretchQuality::Normal, 880.0, 0.8);
+        // Sin pitch fijo: tono = velocidad × transposición.
+        check(1.25, false, -12.0, StretchQuality::Normal, 275.0, 0.8);
+    }
+
+    #[test]
+    fn toggling_lock_mid_stream_keeps_going() {
+        let sr = 44_100;
+        let src = sine(sr as usize * 2, sr, 440.0);
+        let mut c = OutputConverter::new();
+        c.set_rate(1.25);
+        c.configure(sr, 1, sr, 1);
+        let mut out = Vec::new();
+        for (i, chunk) in src.chunks(1024).enumerate() {
+            if i == 40 {
+                c.set_pitch_lock(true);
+            }
+            c.push_src(chunk);
+            out.extend(c.take(c.available()));
+        }
+        // Tras activar el pitch fijo, el tono vuelve a 440 Hz.
+        let tail = &out[out.len() / 2..];
+        let hz = freq_of(tail, sr);
+        assert!((hz - 440.0).abs() < 5.0, "{hz}");
     }
 }

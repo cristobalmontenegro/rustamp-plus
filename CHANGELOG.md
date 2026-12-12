@@ -2,6 +2,19 @@
 
 Las notas completas de cada versión están en `docs/release-notes/`.
 
+## 0.3.0 — 2026-12-12
+
+- Tools: panel nuevo con simular → confirmar → aplicar, historial y deshacer;
+  duplicados con escucha y elección de la copia a conservar. CLI simula por defecto.
+- Ordenar playlist (título, artista, BPM, duración, tonalidad, archivo), guardar
+  con el mismo nombre, deshacer orden, guardar como.
+- Crossfade en Siguiente/Anterior/doble clic; Anterior directo con Mix.
+- Carátula en grande con doble clic.
+- Normalize por pista o álbum, etiquetas ReplayGain/R128, tope −1 dBTP.
+- Settings → Pitch: pitch fijo, transponer ±12 semitonos, calidad.
+- Botón BPM Sync (metrónomo) en la ventana principal.
+- Doble clic en las barras: valor por defecto.
+
 ## 0.2.1 — 2026-12-12
 
 - Barras para Normalize (-30 a -5 LUFS) y BPM Sync (40-240 BPM, medio/doble tiempo).

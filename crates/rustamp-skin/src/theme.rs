@@ -154,6 +154,93 @@ pub struct ThemeContext<'a> {
     pub pitch_lock: bool,
     /// Mix / crossfade enabled.
     pub mix_enabled: bool,
+    /// Normalize: false = por pista, true = por álbum.
+    pub normalize_album: bool,
+    /// Línea con la ganancia aplicada y su origen (la calcula la app).
+    pub normalize_status: &'a str,
+    /// Transposición en semitonos (−12…+12).
+    pub transpose_semitones: f64,
+    /// Calidad del pitch fijo: 0 rápida, 1 normal, 2 alta.
+    pub stretch_quality: u8,
+    /// Tonalidad Camelot de la pista actual (si se analizó).
+    pub current_camelot: Option<&'a str>,
+}
+
+/// Fila ON/OFF de las pestañas de Settings: (sección, texto, encendido).
+pub fn settings_toggle(ctx: &ThemeContext<'_>) -> Option<(&'static str, &'static str, bool)> {
+    match ctx.settings_tab {
+        1 => Some(("Crossfade", "Enabled", ctx.mix_enabled)),
+        2 => Some(("Normalize", "Enabled", ctx.normalize_enabled)),
+        3 => Some(("BPM Sync", "Enabled", ctx.bpm_sync_enabled)),
+        4 => Some(("Pitch", "Keep pitch when changing speed", ctx.pitch_lock)),
+        _ => None,
+    }
+}
+
+/// Título de la barra de cada pestaña.
+pub fn settings_slider_title(tab: usize) -> &'static str {
+    match tab {
+        1 => "Duration",
+        2 => "Target loudness",
+        3 => "Target tempo",
+        _ => "Transpose",
+    }
+}
+
+/// Control segmentado (2–4 opciones) de una pestaña de Settings.
+pub struct SettingsSegmented {
+    pub label: &'static str,
+    pub options: &'static [&'static str],
+    pub selected: usize,
+}
+
+pub fn settings_segmented(ctx: &ThemeContext<'_>) -> Option<SettingsSegmented> {
+    match ctx.settings_tab {
+        2 => Some(SettingsSegmented {
+            label: "Mode",
+            options: &["Track", "Album"],
+            selected: usize::from(ctx.normalize_album),
+        }),
+        4 => Some(SettingsSegmented {
+            label: "Quality",
+            options: &["Fast", "Normal", "High"],
+            selected: ctx.stretch_quality.min(2) as usize,
+        }),
+        _ => None,
+    }
+}
+
+/// Texto de semitonos: "0 st", "+2 st", "−1.5 st".
+pub fn semitones_label(st: f64) -> String {
+    if st.abs() < 0.01 {
+        "0 st".into()
+    } else if (st.fract()).abs() < 0.01 {
+        format!("{:+.0} st", st)
+    } else {
+        format!("{:+.1} st", st)
+    }
+}
+
+/// Camelot tras transponer: cada semitono son 7 pasos en la rueda.
+/// Con medio semitono no hay tonalidad exacta (None).
+pub fn camelot_shift(camelot: &str, semitones: f64) -> Option<String> {
+    if (semitones * 2.0).round() % 2.0 != 0.0 {
+        return None;
+    }
+    let st = semitones.round() as i32;
+    let c = camelot.trim();
+    let (num, letter) = c.split_at(c.len().checked_sub(1)?);
+    let n: i32 = num.parse().ok()?;
+    if !(1..=12).contains(&n) || !matches!(letter, "A" | "B") {
+        return None;
+    }
+    let shifted = ((n - 1 + 7 * st).rem_euclid(12)) + 1;
+    Some(format!("{shifted}{letter}"))
+}
+
+/// Ratio 0..1 de la barra de transposición → semitonos en pasos de 0.5.
+pub fn semitones_from_ratio(ratio: f64) -> f64 {
+    ((ratio.clamp(0.0, 1.0) * 24.0 - 12.0) * 2.0).round() / 2.0
 }
 
 pub trait Theme: Send {
@@ -269,12 +356,16 @@ pub fn settings_slider(ctx: &ThemeContext<'_>) -> Option<SettingsSlider> {
         }),
         2 => {
             let target = ctx.normalize_target_lufs;
-            let measured = match ctx.current_lufs {
-                Some(l) => format!(
-                    "This track: {l:.1} LUFS → {:+.1} dB",
-                    sync::normalize_gain_db(l, target)
-                ),
-                None => "This track: not analyzed yet".into(),
+            let measured = if !ctx.normalize_status.is_empty() {
+                ctx.normalize_status.to_string()
+            } else {
+                match ctx.current_lufs {
+                    Some(l) => format!(
+                        "This track: {l:.1} LUFS → {:+.1} dB",
+                        sync::normalize_gain_db(l, target)
+                    ),
+                    None => "This track: not analyzed yet".into(),
+                }
             };
             Some(SettingsSlider {
                 value: format!("{target:.1} LUFS"),
@@ -309,6 +400,31 @@ pub fn settings_slider(ctx: &ThemeContext<'_>) -> Option<SettingsSlider> {
                     .map(|&v| (sync::bpm_ratio(v as f64), v.to_string()))
                     .collect(),
                 hints: [current, "Half/double time is matched · speed 0.5–2×".into()],
+            })
+        }
+        4 => {
+            let st = ctx.transpose_semitones;
+            let key = match ctx.current_camelot {
+                Some(k) if st.abs() < 0.01 => format!("This track: {k}"),
+                Some(k) => match camelot_shift(k, st) {
+                    Some(to) => format!("This track: {k} → {to}"),
+                    None => format!("This track: {k} → between keys"),
+                },
+                None => "This track: key not analyzed yet".into(),
+            };
+            let quality = match ctx.stretch_quality {
+                0 => "Fast: least CPU, a bit grainier",
+                2 => "High: cleanest on sustained music, more CPU",
+                _ => "Normal: good balance (recommended)",
+            };
+            Some(SettingsSlider {
+                value: semitones_label(st),
+                ratio: (st + 12.0) / 24.0,
+                ticks: [-12, -6, 0, 6, 12]
+                    .iter()
+                    .map(|&v| ((v as f64 + 12.0) / 24.0, if v > 0 { format!("+{v}") } else { v.to_string() }))
+                    .collect(),
+                hints: [key, quality.into()],
             })
         }
         _ => None,
@@ -360,5 +476,21 @@ impl ThemeResources {
 impl Default for ThemeResources {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod pitch_label_tests {
+    use super::*;
+
+    #[test]
+    fn camelot_shift_by_semitones() {
+        assert_eq!(camelot_shift("8B", 2.0).as_deref(), Some("10B"));
+        assert_eq!(camelot_shift("8A", 12.0).as_deref(), Some("8A"));
+        assert_eq!(camelot_shift("1A", -1.0).as_deref(), Some("6A"));
+        assert_eq!(camelot_shift("8B", 0.5), None);
+        assert_eq!(semitones_from_ratio(0.5), 0.0);
+        assert_eq!(semitones_from_ratio(1.0), 12.0);
+        assert_eq!(semitones_label(-1.5), "-1.5 st");
     }
 }

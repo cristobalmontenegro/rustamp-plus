@@ -67,6 +67,12 @@ pub struct SessionState {
     pub crossfade_ms: u32,
     pub normalize_enabled: bool,
     pub normalize_target_lufs: f64,
+    /// Normalizar por álbum (false = por pista).
+    pub normalize_album: bool,
+    /// Transposición en semitonos (−12…+12).
+    pub transpose_semitones: f64,
+    /// Calidad del pitch fijo: 0 rápida, 1 normal, 2 alta.
+    pub stretch_quality: u8,
     pub bpm_sync_enabled: bool,
     pub bpm_sync_target_bpm: f64,
     pub favorites_filter: bool,
@@ -94,6 +100,9 @@ impl Default for SessionState {
             crossfade_ms: 4000,
             normalize_enabled: false,
             normalize_target_lufs: -14.0,
+            normalize_album: false,
+            transpose_semitones: 0.0,
+            stretch_quality: 1,
             bpm_sync_enabled: false,
             bpm_sync_target_bpm: 120.0,
             favorites_filter: false,
@@ -151,6 +160,12 @@ impl SessionState {
         self.normalize_target_lufs = crate::sync::clamp_normalize_lufs(self.normalize_target_lufs);
         self.bpm_sync_target_bpm = crate::sync::clamp_bpm(self.bpm_sync_target_bpm);
         self.crossfade_ms = self.crossfade_ms.min(MAX_CROSSFADE_MS);
+        self.transpose_semitones = if self.transpose_semitones.is_finite() {
+            (self.transpose_semitones.clamp(-12.0, 12.0) * 2.0).round() / 2.0
+        } else {
+            0.0
+        };
+        self.stretch_quality = self.stretch_quality.min(2);
         let eq = &mut self.equalizer;
         eq.preamp_db = if eq.preamp_db.is_finite() { eq.preamp_db.clamp(-12.0, 12.0) } else { 0.0 };
         for b in eq.bands_db.iter_mut() {

@@ -31,10 +31,12 @@ pub const PL_W: u32 = MAIN_W;
 pub const PL_H: u32 = 268;
 pub const EQ_W: u32 = 275;
 pub const EQ_H: u32 = 102;
-pub const SETTINGS_W: u32 = 300;
+pub const SETTINGS_W: u32 = 368;
 pub const SETTINGS_H: u32 = 252;
 /// Settings → Mix: y de la barra de crossfade.
 const CLASSIC_MIX_SLIDER_Y: i32 = 126;
+/// Fila del control segmentado de Settings.
+const CLASSIC_SEGMENT_Y: i32 = 198;
 pub const TOOLS_W: u32 = 420;
 pub const TOOLS_H: u32 = 320;
 /// Panel de herramientas (más grande: lista, vista previa, historial).
@@ -136,8 +138,11 @@ mod layout {
     /// Fila de herramientas clásicas: Analysis / Normalize.
     pub const TOOL_ROW_Y: i32 = 96;
     pub const TOOL_ROW_H: u32 = 16;
-    pub const TOOL_BTN_W: u32 = 72;
-    pub const TOOL_GAP: u32 = 8;
+    pub const TOOL_BTN_W: u32 = 60;
+    pub const TOOL_GAP: u32 = 6;
+    /// Botón BPM Sync (metrónomo) tras Normalize.
+    pub const BPM_BTN_X: i32 = 140;
+    pub const BPM_BTN_W: i32 = 22;
     pub const TOOL_X0: u32 = 8;
     /// Velocidad en la fila de herramientas: [-] 1.00x [+] PITCH.
     pub const SPEED_DOWN_X: i32 = 168;
@@ -601,6 +606,13 @@ impl RustampClassicTheme {
             h: tool_h,
             button: SkinButton::NormalizeToggle,
         });
+        r.push(HitRegion {
+            x: sx(layout::BPM_BTN_X, s),
+            y: tool_y,
+            w: sx(layout::BPM_BTN_W, s),
+            h: tool_h,
+            button: SkinButton::BpmSyncButton,
+        });
         for (x, w, button) in [
             (layout::SPEED_DOWN_X, layout::SPEED_BTN_W, SkinButton::SpeedDown),
             (layout::SPEED_LCD_X, layout::SPEED_LCD_W, SkinButton::SpeedReset),
@@ -637,13 +649,15 @@ impl RustampClassicTheme {
         let plus_w = sx(16, s);
         let minus_w = sx(16, s);
         let rescan_w = sx(18, s);
+        let sort_w = sx(18, s);
         let name_w = ((w as i32)
             - pad * 2
             - plus_w
             - minus_w
             - rescan_w
+            - sort_w
             - chip_w
-            - sx(9, s))
+            - sx(15, s))
             .max(sx(70, s));
         r.push(HitRegion {
             x: pad,
@@ -673,6 +687,13 @@ impl RustampClassicTheme {
             w: rescan_w,
             h: tb_h,
             button: SkinButton::LibraryRescan,
+        });
+        r.push(HitRegion {
+            x: pad + name_w + sx(3, s) + plus_w + sx(3, s) + minus_w + sx(3, s) + rescan_w + sx(3, s),
+            y: tb_y,
+            w: sort_w,
+            h: tb_h,
+            button: SkinButton::PlaylistSort,
         });
         r.push(HitRegion {
             x: w as i32 - chip_w - pad,
@@ -883,8 +904,8 @@ impl RustampClassicTheme {
                 button: SkinButton::Close,
             },
         ];
-        // Pestañas Appearance | Mix | Normalize | BPM Sync
-        for index in 0..4 {
+        // Pestañas Appearance | Mix | Normalize | BPM Sync | Pitch
+        for index in 0..5 {
             r.push(HitRegion {
                 x: sx(8 + index as i32 * 72, s),
                 y: sx(layout::SET_TAB_Y, s),
@@ -930,7 +951,7 @@ impl RustampClassicTheme {
                 button: SkinButton::NormalizeToggle,
             });
             r.push(Self::settings_slider_hit(SkinButton::NormalizeSlider, s));
-        } else {
+        } else if tab == 3 {
             // BPM Sync: on/off + tempo objetivo.
             r.push(HitRegion {
                 x: sx(8, s),
@@ -940,8 +961,45 @@ impl RustampClassicTheme {
                 button: SkinButton::BpmSyncToggle,
             });
             r.push(Self::settings_slider_hit(SkinButton::BpmSlider, s));
+        } else {
+            // Pitch: pitch fijo on/off + transponer + calidad.
+            r.push(HitRegion {
+                x: sx(8, s),
+                y: sx(74, s),
+                w: sx(SETTINGS_W as i32 - 16, s),
+                h: sx(22, s),
+                button: SkinButton::TogglePitchLock,
+            });
+            r.push(Self::settings_slider_hit(SkinButton::TransposeSlider, s));
+        }
+        let options = match tab {
+            2 => 2,
+            4 => 3,
+            _ => 0,
+        };
+        for i in 0..options {
+            let (x, w) = Self::segment_rect(i, options);
+            r.push(HitRegion {
+                x: sx(x, s),
+                y: sx(CLASSIC_SEGMENT_Y, s),
+                w: sx(w, s),
+                h: sx(18, s),
+                button: if tab == 2 {
+                    SkinButton::NormalizeMode(i == 1)
+                } else {
+                    SkinButton::PitchQuality(i as u8)
+                },
+            });
         }
         r
+    }
+
+    fn segment_rect(i: usize, n: usize) -> (i32, i32) {
+        let total = 216;
+        let gap = 3;
+        let w = (total - gap * (n as i32 - 1)) / n as i32;
+        let x0 = SETTINGS_W as i32 - 8 - total;
+        (x0 + i as i32 * (w + gap), w)
     }
 
     fn settings_slider_hit(button: SkinButton, s: u32) -> HitRegion {
@@ -1246,6 +1304,19 @@ impl Theme for RustampClassicTheme {
             );
         }
 
+        // BPM Sync (metrónomo).
+        Self::icon_btn(
+            &mut self.resources.icons,
+            &mut img,
+            su(layout::BPM_BTN_X as u32, s),
+            tool_y,
+            su(layout::BPM_BTN_W as u32, s),
+            tool_h,
+            IconId::Metronome,
+            false,
+            ctx.bpm_sync_enabled,
+        );
+
         // Velocidad: [-] 1.00x [+] y PITCH (tono constante), como en Dark Studio.
         let ink = |on: bool| {
             let c = if on { INK_ON } else { INK };
@@ -1394,9 +1465,10 @@ impl Theme for RustampClassicTheme {
         let plus_w = su(16, s);
         let minus_w = su(16, s);
         let rescan_w = su(18, s);
+        let sort_w = su(18, s);
         let icon_sz = su(11, s);
         let name_w = w
-            .saturating_sub(pad * 2 + plus_w + minus_w + rescan_w + chip_w + su(9, s))
+            .saturating_sub(pad * 2 + plus_w + minus_w + rescan_w + sort_w + chip_w + su(15, s))
             .max(su(70, s));
         let chip_x = w.saturating_sub(chip_w + pad);
 
@@ -1449,6 +1521,9 @@ impl Theme for RustampClassicTheme {
             su(11, s),
             INK,
         );
+        let sort_x = rescan_x + rescan_w + su(3, s);
+        Self::button(&mut img, sort_x, tb_y, sort_w, tb_h, false);
+        crate::themes::dark_studio::sort_glyph(&mut img, sort_x, tb_y, sort_w, tb_h, s, [INK[0], INK[1], INK[2], 255]);
         Self::button(&mut img, chip_x, tb_y, chip_w, tb_h, ctx.favorites_filter);
         let star = if ctx.favorites_filter {
             IconId::StarFill
@@ -1848,7 +1923,7 @@ impl Theme for RustampClassicTheme {
         self.title_bar(&mut img, "PREFS", s, w, true, false);
 
         // Pestañas: Appearance | Mix | Normalize | BPM Sync
-        let tabs = ["Appearance", "Mix", "Normalize", "BPM Sync"];
+        let tabs = ["Appearance", "Mix", "Normalize", "BPM Sync", "Pitch"];
         for (index, label) in tabs.iter().enumerate() {
             let tab_x = 8 + index as i32 * 72;
             Self::button(
@@ -1869,16 +1944,8 @@ impl Theme for RustampClassicTheme {
             );
         }
 
-        if ctx.settings_tab == 1 || ctx.settings_tab == 2 || ctx.settings_tab == 3 {
-            let is_mix = ctx.settings_tab == 1;
-            let is_normalize = ctx.settings_tab == 2;
-            let (section, enabled, row_y) = if is_mix {
-                ("Crossfade", ctx.mix_enabled, 74_u32)
-            } else if is_normalize {
-                ("Normalize", ctx.normalize_enabled, 74_u32)
-            } else {
-                ("BPM Sync", ctx.bpm_sync_enabled, 74_u32)
-            };
+        if let Some((section, toggle_label, enabled)) = crate::theme::settings_toggle(ctx) {
+            let row_y = 74_u32;
             self.draw(
                 &mut img,
                 su(8, s),
@@ -1899,7 +1966,7 @@ impl Theme for RustampClassicTheme {
                 &mut img,
                 su(16, s),
                 su(row_y + 6, s),
-                "Enabled",
+                toggle_label,
                 image::Rgba(TITLE_ACT),
                 s,
             );
@@ -1919,7 +1986,7 @@ impl Theme for RustampClassicTheme {
                 &mut img,
                 su(8, s),
                 su(opts_y, s),
-                if is_mix { "Duration" } else if is_normalize { "Target loudness" } else { "Target tempo" },
+                crate::theme::settings_slider_title(ctx.settings_tab),
                 image::Rgba(FACE_LT),
                 s,
             );
@@ -1965,6 +2032,31 @@ impl Theme for RustampClassicTheme {
                         su(CLASSIC_MIX_SLIDER_Y as u32 + 32 + 16 * i as u32, s),
                         &hint.replace('·', "-").replace('→', "->").replace('×', "x"),
                         image::Rgba(FACE_LT),
+                        s,
+                    );
+                }
+            }
+            if let Some(seg) = crate::theme::settings_segmented(ctx) {
+                self.draw(
+                    &mut img,
+                    su(8, s),
+                    su(CLASSIC_SEGMENT_Y as u32 + 5, s),
+                    seg.label,
+                    image::Rgba(FACE_LT),
+                    s,
+                );
+                let n = seg.options.len();
+                for (i, label) in seg.options.iter().enumerate() {
+                    let (x, sw) = Self::segment_rect(i, n);
+                    let on = i == seg.selected;
+                    Self::button(&mut img, su(x as u32, s), su(CLASSIC_SEGMENT_Y as u32, s), su(sw as u32, s), su(18, s), on);
+                    let lw = self.caption_width(label, s);
+                    self.draw_caption(
+                        &mut img,
+                        su(x as u32, s) + (su(sw as u32, s).saturating_sub(lw)) / 2,
+                        su(CLASSIC_SEGMENT_Y as u32 + 6, s),
+                        label,
+                        image::Rgba(if on { BTN_ON } else { TITLE_ACT }),
                         s,
                     );
                 }

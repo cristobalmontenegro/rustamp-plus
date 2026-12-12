@@ -32,6 +32,8 @@ pub enum SkinButton {
     PlaylistPicker,
     /// Create a new named playlist.
     PlaylistNew,
+    /// Menú "Ordenar" de la playlist.
+    PlaylistSort,
     /// Delete the active (or selected) playlist.
     PlaylistDelete,
     EqBand(usize),
@@ -62,6 +64,14 @@ pub enum SkinButton {
     BpmSlider,
     /// Toggle BPM sync on/off.
     BpmSyncToggle,
+    /// Botón (icono metrónomo) de BPM Sync en la ventana principal.
+    BpmSyncButton,
+    /// Settings → Normalize: modo (false = por pista, true = por álbum).
+    NormalizeMode(bool),
+    /// Settings → Pitch: barra de transposición (−12…+12 semitonos).
+    TransposeSlider,
+    /// Settings → Pitch: calidad (0 rápida, 1 normal, 2 alta).
+    PitchQuality(u8),
     /// Toggle reverse playback on/off.
     ReverseToggle,
     /// Crossfade duration in milliseconds.

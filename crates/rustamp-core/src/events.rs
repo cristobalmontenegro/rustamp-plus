@@ -39,6 +39,9 @@ pub enum PlayerCommand {
     SetVolume(u8),
     SetBalance(u8),
     LoadTrack(MediaLocation),
+    /// Cambio manual a otra pista de la playlist (doble clic): con Mix
+    /// activo hace la mezcla solapada igual que Siguiente/Anterior.
+    PlayTrack(MediaLocation),
     /// Abre la pista en pausa en la posición dada (retomar la sesión al
     /// arrancar, sin empezar a sonar).
     CueTrack(MediaLocation, u64),
@@ -56,6 +59,10 @@ pub enum PlayerCommand {
     SetNormalizationGainDb(f32),
     /// Pitch lock: tempo changes but the pitch stays constant.
     SetPitchLock(bool),
+    /// Transposición en semitonos (−12…+12), sin cambiar la velocidad.
+    SetTranspose(f32),
+    /// Calidad del time-stretch: 0 rápida, 1 normal, 2 alta.
+    SetStretchQuality(u8),
 }
 
 #[derive(Debug, Clone)]

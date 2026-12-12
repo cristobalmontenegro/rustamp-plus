@@ -262,6 +262,8 @@ impl PlaybackContext {
         // La pista nueva conserva velocidad y pitch.
         self.converter.set_rate(tail.converter.rate());
         self.converter.set_pitch_lock(tail.converter.pitch_lock());
+        self.converter.set_quality(tail.converter.quality());
+        self.converter.set_transpose(tail.converter.transpose());
         self.read_offset = 0;
         self.eof = false;
         self.position_samples = 0;
@@ -904,8 +906,25 @@ fn handle_command(
             let _ = event_tx.send(PlaybackEvent::StateChanged(PlaybackState::Playing));
         }
         PlayerCommand::Next => {
+            let fade = manual_fade_ms(state, ctx, playing);
             ctx.lock().cancel_crossfade();
+            if let Some(ms) = fade.filter(|_| has_next_track(state) || *state.repeat.read() == RepeatMode::One) {
+                ctx.lock().begin_crossfade(ms);
+            }
             advance_track(state, ctx, event_tx, playing, open_tx, open_gen, 1);
+        }
+        PlayerCommand::PlayTrack(location) => {
+            let fade = manual_fade_ms(state, ctx, playing);
+            ctx.lock().cancel_crossfade();
+            if let Some(ms) = fade {
+                ctx.lock().begin_crossfade(ms);
+            }
+            let reverse = ctx.lock().reverse_requested;
+            start_open(state, open_tx, open_gen, location, reverse);
+            ctx.lock().paused = false;
+            playing.store(true, Ordering::Release);
+            *state.playback_state.write() = PlaybackState::Playing;
+            let _ = event_tx.send(PlaybackEvent::StateChanged(PlaybackState::Playing));
         }
         PlayerCommand::SetPlaybackRate(rate) => {
             ctx.lock().converter.set_rate(rate);
@@ -943,6 +962,14 @@ fn handle_command(
         PlayerCommand::SetPitchLock(enabled) => {
             ctx.lock().converter.set_pitch_lock(enabled);
         }
+        PlayerCommand::SetTranspose(st) => {
+            ctx.lock().converter.set_transpose(st as f64);
+        }
+        PlayerCommand::SetStretchQuality(q) => {
+            ctx.lock()
+                .converter
+                .set_quality(crate::convert::StretchQuality::from_index(q));
+        }
         PlayerCommand::SetNormalizationGainDb(db) => {
             state.config.write().normalization_gain_db = db.clamp(-30.0, 30.0);
         }
@@ -950,8 +977,19 @@ fn handle_command(
             state.config.write().crossfade_ms = ms;
         }
         PlayerCommand::Previous => {
+            let fade = manual_fade_ms(state, ctx, playing);
             ctx.lock().cancel_crossfade();
-            if ctx.lock().position_ms() > 3000 {
+            if let Some(ms) = fade {
+                // Con Mix activo, Anterior va directo a la pista anterior
+                // con mezcla (no vuelve al inicio de la actual).
+                let has_prev = state.playlist.read().clone().prev_index().is_some();
+                if has_prev {
+                    ctx.lock().begin_crossfade(ms);
+                    advance_track(state, ctx, event_tx, playing, open_tx, open_gen, -1);
+                } else {
+                    let _ = ctx.lock().seek_ms(0);
+                }
+            } else if ctx.lock().position_ms() > 3000 {
                 let _ = ctx.lock().seek_ms(0);
             } else {
                 advance_track(state, ctx, event_tx, playing, open_tx, open_gen, -1);
@@ -1083,6 +1121,24 @@ fn apply_open_result(
 }
 
 /// Hay pista siguiente para solapar (sin cambiar el estado de la lista).
+/// Duración máxima de la mezcla en un cambio manual (Siguiente, Anterior,
+/// doble clic): con mezclas largas (p. ej. 30 s) un salto manual se haría
+/// esperar demasiado.
+pub const MANUAL_FADE_MAX_MS: u32 = 4000;
+
+/// Si hay que mezclar en un cambio manual: Mix activo y algo sonando.
+fn manual_fade_ms(state: &Arc<PlayerStateMachine>, ctx: &Arc<Mutex<PlaybackContext>>, playing: &Arc<AtomicBool>) -> Option<u32> {
+    let cf = state.config.read().crossfade_ms;
+    if cf == 0 || !playing.load(Ordering::Acquire) {
+        return None;
+    }
+    let c = ctx.lock();
+    if c.paused || c.reverse || c.mem || c.decoder.is_none() {
+        return None;
+    }
+    Some(cf.clamp(200, MANUAL_FADE_MAX_MS))
+}
+
 fn has_next_track(state: &Arc<PlayerStateMachine>) -> bool {
     let repeat = *state.repeat.read();
     if repeat != RepeatMode::Off {

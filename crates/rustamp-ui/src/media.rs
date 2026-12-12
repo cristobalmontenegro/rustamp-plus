@@ -188,7 +188,7 @@ pub fn play_playlist_index(
     let entry = state.playlist.read().entries().get(index).cloned();
     if let Some(entry) = entry {
         state.playlist.write().set_current(index);
-        audio.send(PlayerCommand::LoadTrack(entry.location));
+        audio.send(PlayerCommand::PlayTrack(entry.location));
         true
     } else {
         false

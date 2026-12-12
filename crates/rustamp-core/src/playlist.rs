@@ -258,6 +258,35 @@ impl Playlist {
         self.select_only(to);
     }
 
+    /// Reordena: la nueva posición `i` tendrá la entrada que estaba en
+    /// `order[i]`. Conserva la pista actual y la selección. Devuelve el orden
+    /// inverso (para deshacer) o `None` si `order` no es una permutación.
+    pub fn reorder(&mut self, order: &[usize]) -> Option<Vec<usize>> {
+        let len = self.entries.len();
+        if order.len() != len {
+            return None;
+        }
+        let mut seen = vec![false; len];
+        for &i in order {
+            if i >= len || seen[i] {
+                return None;
+            }
+            seen[i] = true;
+        }
+        let old = std::mem::take(&mut self.entries);
+        let mut slots: Vec<Option<PlaylistEntry>> = old.into_iter().map(Some).collect();
+        self.entries = order.iter().map(|&i| slots[i].take().expect("permutación")).collect();
+        let mut inverse = vec![0; len];
+        for (new_pos, &old_pos) in order.iter().enumerate() {
+            inverse[old_pos] = new_pos;
+        }
+        self.current = self.current.map(|c| inverse[c]);
+        if self.shuffle {
+            self.regenerate_shuffle_order();
+        }
+        Some(inverse)
+    }
+
     /// Remove a track by index from the playlist only (never deletes files on disk).
     pub fn remove_at(&mut self, index: usize) -> Option<PlaylistEntry> {
         if index >= self.entries.len() {
@@ -817,5 +846,19 @@ mod rename_tests {
         assert!(lib.rename(5, "x").is_err());
         assert_eq!(lib.rename(0, "Todo").unwrap(), "Todo");
         assert_eq!(lib.names(), vec!["Todo".to_string(), "Mis favoritas".to_string()]);
+    }
+
+    #[test]
+    fn reorder_keeps_current_and_undoes() {
+        let mut pl = Playlist::new();
+        pl.add_paths(["/a.mp3", "/b.mp3", "/c.mp3"].iter().map(std::path::PathBuf::from));
+        pl.set_current(2);
+        let undo = pl.reorder(&[2, 0, 1]).unwrap();
+        assert_eq!(pl.entries()[0].location.as_path().unwrap().to_str(), Some("/c.mp3"));
+        assert_eq!(pl.current_index(), Some(0));
+        assert!(pl.reorder(&[0, 0, 1]).is_none());
+        pl.reorder(&undo).unwrap();
+        assert_eq!(pl.entries()[2].location.as_path().unwrap().to_str(), Some("/c.mp3"));
+        assert_eq!(pl.current_index(), Some(2));
     }
 }

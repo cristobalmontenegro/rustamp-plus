@@ -91,8 +91,9 @@ enum WinKind {
     Reverse,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum SliderDrag {
+    Transpose,
     Volume,
     Balance,
     Seek,
@@ -206,6 +207,8 @@ enum PlaylistOverlay {
     ConfirmRemoveSelected {
         count: usize,
     },
+    /// Menú "Ordenar" de la playlist.
+    SortMenu,
     /// Cambiar el nombre de una playlist.
     RenamePlaylist {
         index: usize,
@@ -249,6 +252,13 @@ struct PresetPopup {
     hover: Option<PresetItem>,
     /// Ya recibió el foco (para cerrarlo al perderlo).
     focused: bool,
+}
+
+/// Ventana para ver la carátula en grande (doble clic en Track Info).
+struct CoverViewer {
+    window: Arc<Window>,
+    surface: WindowSurface,
+    image: RgbaImage,
 }
 
 struct WindowSurface {
@@ -329,6 +339,9 @@ pub struct RustampApp {
     user_presets: rustamp_core::UserEqPresets,
     /// Menú desplegable de presets (ventana emergente).
     preset_popup: Option<PresetPopup>,
+    cover_viewer: Option<CoverViewer>,
+    pending_cover_open: bool,
+    last_cover_click: Option<std::time::Instant>,
     /// Última copia guardada de config.toml / playlists.json (texto).
     config_saved_text: String,
     library_saved_text: String,
@@ -368,6 +381,16 @@ pub struct RustampApp {
     normalize_enabled: bool,
     /// Objetivo de loudness para la normalización (LUFS).
     normalize_target_lufs: f64,
+    normalize_album: bool,
+    /// Ganancia aplicada y su origen (Settings y Track Info).
+    normalize_status: String,
+    /// Etiquetas ReplayGain y álbum de la pista actual (hilo aparte).
+    loudness_info: Option<(PathBuf, rustamp_tools::loudness::LoudnessInfo)>,
+    loudness_rx: Option<std::sync::mpsc::Receiver<(PathBuf, rustamp_tools::loudness::LoudnessInfo)>>,
+    transpose_semitones: f64,
+    stretch_quality: u8,
+    /// Último clic en una barra (doble clic = valor por defecto).
+    last_slider_click: Option<(SliderDrag, std::time::Instant)>,
     /// Sincronización por tempo activada.
     bpm_sync_enabled: bool,
     /// BPM objetivo de la sincronización.
@@ -417,6 +440,10 @@ pub struct RustampApp {
     tools_root: PathBuf,
     /// Panel de herramientas (simular → confirmar → aplicar → deshacer).
     tools_panel: crate::tools_panel::ToolsPanel,
+    /// Último orden aplicado a la playlist (clave, ascendente).
+    playlist_sort: Option<(SortKey, bool)>,
+    /// Orden anterior para "Undo last sort".
+    sort_undo: Option<Vec<usize>>,
     /// Salida de la última acción de biblioteca ejecutada.
     tools_output: String,
     /// Acción de biblioteca en curso (hilo aparte).
@@ -499,6 +526,9 @@ impl RustampApp {
             tools_progress: None,
             batch_progress: None,
             preset_popup: None,
+            cover_viewer: None,
+            pending_cover_open: false,
+            last_cover_click: None,
             config_saved_text: String::new(),
             library_saved_text: String::new(),
             dirty_mix: true,
@@ -520,6 +550,13 @@ impl RustampApp {
             hover_since: Instant::now(),
             normalize_enabled: false,
             normalize_target_lufs: -16.0,
+            normalize_album: false,
+            normalize_status: String::new(),
+            loudness_info: None,
+            loudness_rx: None,
+            transpose_semitones: 0.0,
+            stretch_quality: 1,
+            last_slider_click: None,
             bpm_sync_enabled: false,
             bpm_sync_target_bpm: 128.0,
             current_bpm: None,
@@ -557,6 +594,8 @@ impl RustampApp {
                     .map(PathBuf::from)
                     .unwrap_or_else(|_| dirs::audio_dir().unwrap_or_else(|| PathBuf::from("."))),
             ),
+            playlist_sort: None,
+            sort_undo: None,
             tools_output: "Ready".into(),
             tools_running: false,
             tools_result_rx: None,
@@ -611,6 +650,9 @@ impl RustampApp {
         }
         self.normalize_enabled = session.normalize_enabled;
         self.normalize_target_lufs = session.normalize_target_lufs;
+        self.normalize_album = session.normalize_album;
+        self.transpose_semitones = session.transpose_semitones;
+        self.stretch_quality = session.stretch_quality;
         self.bpm_sync_enabled = session.bpm_sync_enabled;
         self.bpm_sync_target_bpm = session.bpm_sync_target_bpm;
         self.settings_tab = session.settings_tab;
@@ -624,6 +666,8 @@ impl RustampApp {
 
         // Motor: velocidad, pitch, mezcla y repetición.
         self.audio.send(PlayerCommand::SetPitchLock(self.pitch_lock));
+        self.audio.send(PlayerCommand::SetStretchQuality(self.stretch_quality));
+        self.audio.send(PlayerCommand::SetTranspose(self.transpose_semitones as f32));
         self.audio.send(PlayerCommand::SetPlaybackRate(self.playback_rate));
         self.audio.send(PlayerCommand::SetRepeat(session.repeat));
         let crossfade = if self.mix_enabled { self.mix_ms } else { 0 };
@@ -709,6 +753,9 @@ impl RustampApp {
             online_info: self.online_enabled,
             normalize_enabled: self.normalize_enabled,
             normalize_target_lufs: self.normalize_target_lufs,
+            normalize_album: self.normalize_album,
+            transpose_semitones: self.transpose_semitones,
+            stretch_quality: self.stretch_quality,
             bpm_sync_enabled: self.bpm_sync_enabled,
             bpm_sync_target_bpm: self.bpm_sync_target_bpm,
             favorites_filter: *self.state.favorites_filter.read(),
@@ -1568,6 +1615,11 @@ impl RustampApp {
             tools_running: self.tools_running,
             pitch_lock: self.pitch_lock,
             mix_enabled: self.mix_enabled,
+            normalize_album: self.normalize_album,
+            normalize_status: &self.normalize_status,
+            transpose_semitones: self.transpose_semitones,
+            stretch_quality: self.stretch_quality,
+            current_camelot: self.current_full.as_ref().and_then(|f| f.camelot.as_deref()),
         };
 
         let mut img = match kind {
@@ -1819,6 +1871,32 @@ impl RustampApp {
                     style.accent,
                     scale,
                 );
+            }
+            PlaylistOverlay::SortMenu => {
+                let row_h = Self::sp(18, scale);
+                let labels = sort_menu_labels(self.playlist_sort, self.sort_undo.is_some());
+                let panel_w = (img.width().saturating_sub(Self::sp(20, scale))).min(Self::sp(240, scale));
+                let panel_h = row_h * labels.len() as u32 + Self::sp(14, scale);
+                let px = img.width().saturating_sub(panel_w + Self::sp(8, scale));
+                let py = Self::sp(44, scale);
+                style.paint_panel(img, px, py, panel_w, panel_h, Some(style.accent));
+                for (i, (label, enabled)) in labels.iter().enumerate() {
+                    let color = if !enabled {
+                        style.muted
+                    } else if i >= SORT_KEYS.len() {
+                        style.accent
+                    } else {
+                        style.text
+                    };
+                    style.draw_body(
+                        img,
+                        px + Self::sp(10, scale),
+                        py + Self::sp(6, scale) + i as u32 * row_h,
+                        label,
+                        color,
+                        scale,
+                    );
+                }
             }
             PlaylistOverlay::NewPlaylistMenu => {
                 let row_h = Self::sp(18, scale);
@@ -2342,6 +2420,27 @@ impl RustampApp {
                 }
                 true
             }
+            PlaylistOverlay::SortMenu => {
+                let row_h = Self::spi(18, scale);
+                let labels = sort_menu_labels(self.playlist_sort, self.sort_undo.is_some());
+                let win_w = self
+                    .windows
+                    .iter()
+                    .find(|(_, ws)| ws.kind == WinKind::Playlist)
+                    .map(|(w, _)| w.inner_size().width as i32)
+                    .unwrap_or(0);
+                let panel_w = (win_w - Self::spi(20, scale)).min(Self::spi(240, scale));
+                let px = win_w - panel_w - Self::spi(8, scale);
+                let py = Self::spi(44, scale);
+                let panel_h = row_h * labels.len() as i32 + Self::spi(14, scale);
+                self.playlist_overlay = PlaylistOverlay::None;
+                if x >= px && y >= py && x < px + panel_w && y < py + panel_h {
+                    let rel = ((y - py - Self::spi(6, scale)).max(0) / row_h) as usize;
+                    self.sort_menu_pick(rel);
+                }
+                self.mark_playlist_dirty();
+                true
+            }
             PlaylistOverlay::NewPlaylistMenu => {
                 let row_h = Self::spi(18, scale);
                 let panel_w = Self::spi(220, scale);
@@ -2821,7 +2920,20 @@ impl RustampApp {
         // Tooltip: si el cursor está sobre un control de ESTA ventana.
         if let Some((hover_kind, button)) = self.hover_tooltip {
             if hover_kind == kind {
-                let text = rustamp_skin::tooltip_for(button);
+                // Tooltips con datos en vivo.
+                let dynamic = match button {
+                    SkinButton::BpmSyncButton => Some(format!(
+                        "BPM Sync{}: {:.0} BPM · right-click: Settings → BPM Sync",
+                        if self.bpm_sync_enabled { " ON" } else { "" },
+                        self.bpm_sync_target_bpm
+                    )),
+                    SkinButton::TogglePitchLock if kind == WinKind::Main => Some(format!(
+                        "Pitch lock{}: change the speed without changing the key · right-click: Settings → Pitch",
+                        if self.pitch_lock { " ON" } else { "" }
+                    )),
+                    _ => None,
+                };
+                let text = dynamic.as_deref().unwrap_or_else(|| rustamp_skin::tooltip_for(button));
                 if !text.is_empty() {
                     let scale = self.scale();
                     // Posición del cursor dentro de la ventana (px físicos).
@@ -2976,9 +3088,73 @@ impl RustampApp {
         }
     }
 
+    /// Clic en una barra: arrastre, o con doble clic su valor por defecto
+    /// (regla de la guía de UI). Volumen y posición no se reinician.
+    fn begin_slider(&mut self, drag: SliderDrag, x: i32, y: i32) {
+        let now = std::time::Instant::now();
+        let double = self
+            .last_slider_click
+            .is_some_and(|(d, t)| d == drag && now.duration_since(t).as_millis() < 400);
+        self.last_slider_click = Some((drag, now));
+        if double && self.reset_slider(drag) {
+            self.slider_drag = None;
+            self.last_slider_click = None;
+            return;
+        }
+        self.slider_drag = Some(drag);
+        self.apply_slider_at(drag, x, y);
+    }
+
+    /// Valor por defecto de una barra. Devuelve false si no tiene.
+    fn reset_slider(&mut self, drag: SliderDrag) -> bool {
+        match drag {
+            SliderDrag::Volume | SliderDrag::Seek | SliderDrag::UiScale => return false,
+            SliderDrag::Balance => {
+                self.state.config.write().balance = 128;
+                self.audio.send(PlayerCommand::SetBalance(128));
+                self.dirty_main = true;
+            }
+            SliderDrag::EqBand(index) => {
+                self.state.equalizer.write().set_band_db(index, 0.0);
+                self.eq_preset = None;
+                self.dirty_eq = true;
+            }
+            SliderDrag::EqPreamp => {
+                self.state.equalizer.write().preamp_db = 0.0;
+                self.eq_preset = None;
+                self.dirty_eq = true;
+            }
+            SliderDrag::Crossfade => self.set_crossfade_ms(4000),
+            SliderDrag::NormalizeTarget => self.set_normalize_target(-14.0),
+            SliderDrag::BpmTarget => self.set_bpm_target(120.0),
+            SliderDrag::Transpose => self.set_transpose(0.0),
+        }
+        self.status_message = "Reset to default (double-click)".into();
+        true
+    }
+
+    fn set_transpose(&mut self, st: f64) {
+        let st = (st.clamp(-12.0, 12.0) * 2.0).round() / 2.0;
+        if (st - self.transpose_semitones).abs() < 1e-9 {
+            return;
+        }
+        self.transpose_semitones = st;
+        self.audio.send(PlayerCommand::SetTranspose(st as f32));
+        self.status_message = format!("Transpose: {}", rustamp_skin::theme::semitones_label(st));
+        self.dirty_settings = true;
+        self.dirty_analysis = true;
+        self.dirty_main = true;
+        self.dirty_playlist = true;
+        self.save_session(true);
+    }
+
     fn apply_slider_at(&mut self, drag: SliderDrag, x: i32, y: i32) {
         let scale = self.scale();
         match drag {
+            SliderDrag::Transpose => {
+                let st = rustamp_skin::theme::semitones_from_ratio(self.theme.settings_slider_ratio(x, scale));
+                self.set_transpose(st);
+            }
             SliderDrag::Volume => {
                 let vol = self.theme.volume_from_x(x, scale);
                 self.state.config.write().volume = vol;
@@ -3989,24 +4165,19 @@ impl RustampApp {
                 };
             }
             SkinButton::Seek => {
-                self.slider_drag = Some(SliderDrag::Seek);
-                self.apply_slider_at(SliderDrag::Seek, x, y);
+                self.begin_slider(SliderDrag::Seek, x, y);
             }
             SkinButton::Volume => {
-                self.slider_drag = Some(SliderDrag::Volume);
-                self.apply_slider_at(SliderDrag::Volume, x, y);
+                self.begin_slider(SliderDrag::Volume, x, y);
             }
             SkinButton::Balance => {
-                self.slider_drag = Some(SliderDrag::Balance);
-                self.apply_slider_at(SliderDrag::Balance, x, y);
+                self.begin_slider(SliderDrag::Balance, x, y);
             }
             SkinButton::EqBand(index) => {
-                self.slider_drag = Some(SliderDrag::EqBand(index));
-                self.apply_slider_at(SliderDrag::EqBand(index), x, y);
+                self.begin_slider(SliderDrag::EqBand(index), x, y);
             }
             SkinButton::EqPreamp => {
-                self.slider_drag = Some(SliderDrag::EqPreamp);
-                self.apply_slider_at(SliderDrag::EqPreamp, x, y);
+                self.begin_slider(SliderDrag::EqPreamp, x, y);
             }
             SkinButton::EqPresets => self.open_preset_popup(event_loop),
             SkinButton::EqOn => {
@@ -4039,6 +4210,10 @@ impl RustampApp {
             }
             SkinButton::PlaylistNew => {
                 self.playlist_overlay = PlaylistOverlay::NewPlaylistMenu;
+                self.mark_playlist_dirty();
+            }
+            SkinButton::PlaylistSort => {
+                self.playlist_overlay = PlaylistOverlay::SortMenu;
                 self.mark_playlist_dirty();
             }
             SkinButton::PlaylistDelete => {
@@ -4150,15 +4325,36 @@ impl RustampApp {
                 self.run_playlist_analysis();
             }
             SkinButton::NormalizeSlider => {
-                self.slider_drag = Some(SliderDrag::NormalizeTarget);
-                self.apply_slider_at(SliderDrag::NormalizeTarget, x, y);
+                self.begin_slider(SliderDrag::NormalizeTarget, x, y);
             }
             SkinButton::NormalizeToggle => self.toggle_normalize_enabled(),
-            SkinButton::BpmSlider => {
-                self.slider_drag = Some(SliderDrag::BpmTarget);
-                self.apply_slider_at(SliderDrag::BpmTarget, x, y);
+            SkinButton::NormalizeMode(album) => {
+                if self.normalize_album != album {
+                    self.normalize_album = album;
+                    self.status_message =
+                        if album { "Normalize: by album".into() } else { "Normalize: by track".into() };
+                    self.apply_normalization_gain();
+                    self.save_session(true);
+                }
+                self.dirty_settings = true;
             }
-            SkinButton::BpmSyncToggle => self.toggle_bpm_sync_enabled(),
+            SkinButton::TransposeSlider => self.begin_slider(SliderDrag::Transpose, x, y),
+            SkinButton::PitchQuality(q) => {
+                if self.stretch_quality != q {
+                    self.stretch_quality = q;
+                    self.audio.send(PlayerCommand::SetStretchQuality(q));
+                    self.status_message = format!(
+                        "Pitch quality: {}",
+                        ["Fast", "Normal", "High"][q.min(2) as usize]
+                    );
+                    self.save_session(true);
+                }
+                self.dirty_settings = true;
+            }
+            SkinButton::BpmSlider => {
+                self.begin_slider(SliderDrag::BpmTarget, x, y);
+            }
+            SkinButton::BpmSyncToggle | SkinButton::BpmSyncButton => self.toggle_bpm_sync_enabled(),
             SkinButton::ReverseToggle => {
                 self.reverse_enabled = !self.reverse_enabled;
                 self.audio.send(PlayerCommand::SetReverse(self.reverse_enabled));
@@ -4171,8 +4367,7 @@ impl RustampApp {
             }
             SkinButton::SetCrossfade(ms) => self.set_crossfade_ms(ms),
             SkinButton::CrossfadeSlider => {
-                self.slider_drag = Some(SliderDrag::Crossfade);
-                self.apply_slider_at(SliderDrag::Crossfade, x, y);
+                self.begin_slider(SliderDrag::Crossfade, x, y);
             }
 
             SkinButton::Settings => self.toggle_window(WinKind::Settings, event_loop),
@@ -4184,8 +4379,7 @@ impl RustampApp {
                 self.select_theme(idx);
             }
             SkinButton::UiScale => {
-                self.slider_drag = Some(SliderDrag::UiScale);
-                self.apply_slider_at(SliderDrag::UiScale, x, y);
+                self.begin_slider(SliderDrag::UiScale, x, y);
             }
             SkinButton::PlaylistScrollUp => self.scroll_playlist(-1),
             SkinButton::PlaylistScrollDown => self.scroll_playlist(1),
@@ -4725,9 +4919,8 @@ impl RustampApp {
         self.normalize_target_lufs = lufs;
         self.dirty_normalize = true;
         self.dirty_settings = true;
-        if self.normalize_enabled && self.current_lufs.is_some() {
-            self.apply_normalization_gain();
-        } else {
+        self.apply_normalization_gain();
+        if !self.normalize_enabled {
             self.status_message = format!("Normalize target: {lufs:.1} LUFS");
             self.persist_config();
         }
@@ -4879,6 +5072,16 @@ impl RustampApp {
             }
         }
         self.analysis_error = None;
+        if let Some(p) = path.clone() {
+            if self.loudness_info.as_ref().map(|(lp, _)| lp) != Some(&p) {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.loudness_rx = Some(rx);
+                let _ = std::thread::Builder::new().name("loudness-info".into()).spawn(move || {
+                    let info = rustamp_tools::loudness::load_info(&p);
+                    let _ = tx.send((p, info));
+                });
+            }
+        }
         let cached = path.as_ref().and_then(|p| self.analysis_cache.get_full(p).cloned());
         match (path, cached) {
             (Some(_), Some(full)) => self.apply_full_analysis(full),
@@ -4910,9 +5113,7 @@ impl RustampApp {
         self.dirty_bpm_sync = true;
         self.dirty_settings = true;
         self.dirty_main = true;
-        if self.normalize_enabled && self.current_lufs.is_some() {
-            self.apply_normalization_gain();
-        }
+        self.apply_normalization_gain();
         if self.bpm_sync_enabled && self.current_bpm.is_some() {
             self.apply_bpm_sync();
         }
@@ -5063,16 +5264,54 @@ impl RustampApp {
 
     /// Calcula la ganancia de normalización hacia el objetivo LUFS.
     fn apply_normalization_gain(&mut self) {
-        let Some(lufs) = self.current_lufs else {
-            self.status_message = "Analiza la pista antes de normalizar".into();
-            self.dirty_normalize = true;
-            return;
+        let decision = self.normalization_decision();
+        self.normalize_status = match decision {
+            Some(d) => format!("Gain {}", d.describe()),
+            None => String::new(),
         };
-        let gain_db = rustamp_core::sync::normalize_gain_db(lufs, self.normalize_target_lufs);
-        self.audio.send(PlayerCommand::SetNormalizationGainDb(gain_db as f32));
-        self.status_message = format!("Normalización: {gain_db:+.1} dB");
+        self.dirty_settings = true;
+        self.dirty_analysis = true;
         self.dirty_normalize = true;
+        if !self.normalize_enabled {
+            return;
+        }
+        let Some(d) = decision else { return };
+        self.audio.send(PlayerCommand::SetNormalizationGainDb(d.gain_db as f32));
+        self.status_message = if d.source == rustamp_tools::loudness::GainSource::None {
+            "Normalize: analyzing this track…".into()
+        } else {
+            format!("Normalize: {}", d.describe())
+        };
         self.persist_config();
+    }
+
+    /// Ganancia de normalización para la pista actual (pista o álbum,
+    /// análisis o etiquetas ReplayGain, tope de pico −1 dBTP).
+    fn normalization_decision(&self) -> Option<rustamp_tools::loudness::GainDecision> {
+        let path = self.current_track_path()?;
+        let info = self.loudness_info.as_ref().filter(|(p, _)| *p == path).map(|(_, i)| i);
+        let default_tags = rustamp_tools::loudness::TagLoudness::default();
+        let tags = info.map(|i| &i.tags).unwrap_or(&default_tags);
+        let members: Vec<PathBuf> = info.map(|i| i.album_members.clone()).unwrap_or_default();
+        let album_lufs: Vec<f64> = members
+            .iter()
+            .filter_map(|m| {
+                self.analysis_cache
+                    .get_full(m)
+                    .and_then(|f| f.lufs)
+                    .or_else(|| self.analysis_cache.get(m).and_then(|e| e.loudness_lufs))
+            })
+            .collect();
+        let peak = self.current_full.as_ref().and_then(|f| f.true_peak_db.or(f.sample_peak_db));
+        Some(rustamp_tools::loudness::decide(
+            self.normalize_album,
+            self.normalize_target_lufs,
+            self.current_lufs,
+            peak,
+            tags,
+            &album_lufs,
+            members.len(),
+        ))
     }
 
     /// Ajusta la velocidad para igualar el tempo de la pista al objetivo.
@@ -5383,6 +5622,10 @@ impl ApplicationHandler<UiAction> for RustampApp {
             self.preset_popup_event(event);
             return;
         }
+        if self.cover_viewer.as_ref().is_some_and(|c| c.window.id() == window_id) {
+            self.cover_viewer_event(event);
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => {
                 // Aux windows: hide. Main / OS close of any window: quit app.
@@ -5581,6 +5824,23 @@ impl ApplicationHandler<UiAction> for RustampApp {
                     self.reset_speed();
                     return;
                 }
+                // Clic derecho en los iconos de BPM Sync / Pitch / Normalize /
+                // Mix: abre su pestaña de Settings.
+                let tab = match main_speed_hit {
+                    Some(SkinButton::BpmSyncButton) => Some(3),
+                    Some(SkinButton::TogglePitchLock) => Some(4),
+                    Some(SkinButton::NormalizeToggle) => Some(2),
+                    Some(SkinButton::ToggleMixButton) => Some(1),
+                    _ => None,
+                };
+                if let Some(tab) = tab {
+                    self.settings_tab = tab;
+                    self.dirty_settings = true;
+                    if !self.windows.iter().any(|(_, ws)| ws.kind == WinKind::Settings && ws.visible) {
+                        self.toggle_window(WinKind::Settings, event_loop);
+                    }
+                    return;
+                }
                 if let Some((_, ws)) = self.windows.iter().find(|(w, _)| w.id() == window_id) {
                     if ws.kind == WinKind::Playlist {
                         let x = self.cursor.x as i32;
@@ -5630,14 +5890,16 @@ impl ApplicationHandler<UiAction> for RustampApp {
                         let ms = (current + steps * 500).clamp(0, 30_000) as u32;
                         self.set_crossfade_ms(ms);
                     } else if ws.kind == WinKind::Settings
-                        && (self.settings_tab == 2 || self.settings_tab == 3)
+                        && (2..=4).contains(&self.settings_tab)
                     {
-                        // Rueda: ±0.5 LUFS o ±1 BPM por paso.
+                        // Rueda: ±0.5 LUFS, ±1 BPM o ±0.5 semitonos por paso.
                         let steps = match delta {
                             MouseScrollDelta::LineDelta(_, y) => y.signum() as f64,
                             MouseScrollDelta::PixelDelta(p) => p.y.signum(),
                         };
-                        if self.settings_tab == 2 {
+                        if self.settings_tab == 4 {
+                            self.set_transpose(self.transpose_semitones + steps * 0.5);
+                        } else if self.settings_tab == 2 {
                             self.set_normalize_target(self.normalize_target_lufs + steps * 0.5);
                         } else {
                             self.set_bpm_target(self.bpm_sync_target_bpm + steps);
@@ -5724,6 +5986,16 @@ impl ApplicationHandler<UiAction> for RustampApp {
         }
         if self.tools_panel.poll() {
             self.dirty_tools = true;
+        }
+        if let Some(rx) = self.loudness_rx.as_ref() {
+            if let Ok(result) = rx.try_recv() {
+                self.loudness_rx = None;
+                self.loudness_info = Some(result);
+                self.apply_normalization_gain();
+            }
+        }
+        if std::mem::take(&mut self.pending_cover_open) {
+            self.open_cover_viewer(event_loop);
         }
         if self.batch_progress.is_some() {
             self.dirty_playlist = true;
@@ -5950,6 +6222,93 @@ impl RustampApp {
             hover: None,
             focused: false,
         });
+    }
+
+    /// Abre la carátula de la pista actual a su tamaño (hasta el 90 % de la
+    /// pantalla). Se cierra con Esc, un clic o el botón de cerrar.
+    fn open_cover_viewer(&mut self, event_loop: &ActiveEventLoop) {
+        self.cover_viewer = None;
+        let Some(info) = self.track_info.as_ref() else { return };
+        let Some(img) = rustamp_tools::tags::album_art(&info.path)
+            .and_then(|a| image::load_from_memory(&a.data).ok())
+            .map(|i| i.to_rgba8())
+        else {
+            self.status_message = "This track has no cover".into();
+            return;
+        };
+        let (iw, ih) = img.dimensions();
+        let (mw, mh) = event_loop
+            .primary_monitor()
+            .or_else(|| event_loop.available_monitors().next())
+            .map(|m| (m.size().width, m.size().height))
+            .unwrap_or((1920, 1080));
+        let fit = (mw as f64 * 0.9 / iw as f64).min(mh as f64 * 0.85 / ih as f64).min(1.0);
+        let (w, h) = (((iw as f64 * fit) as u32).max(200), ((ih as f64 * fit) as u32).max(200));
+        let title = self.track_info.as_ref().map(|i| i.path.file_stem().unwrap_or_default().to_string_lossy().to_string()).unwrap_or_default();
+        let mut attrs = Window::default_attributes()
+            .with_title(format!("Cover · {title} ({iw}×{ih})"))
+            .with_resizable(true)
+            .with_inner_size(PhysicalSize::new(w, h));
+        #[cfg(target_os = "linux")]
+        {
+            attrs = attrs.with_name("rustamp", "RustAMP");
+        }
+        let Ok(window) = event_loop.create_window(attrs) else { return };
+        let window = Arc::new(window);
+        let Ok(context) = Context::new(window.clone()) else { return };
+        let Ok(surface) = Surface::new(&context, window.clone()) else { return };
+        window.focus_window();
+        window.request_redraw();
+        self.cover_viewer = Some(CoverViewer { window: window.clone(), surface: WindowSurface { window, _context: context, surface }, image: img });
+    }
+
+    fn cover_viewer_event(&mut self, event: WindowEvent) {
+        match event {
+            WindowEvent::RedrawRequested => self.paint_cover_viewer(),
+            WindowEvent::Resized(_) => {
+                if let Some(c) = self.cover_viewer.as_ref() {
+                    c.window.request_redraw();
+                }
+            }
+            WindowEvent::CloseRequested
+            | WindowEvent::MouseInput { state: ElementState::Pressed, .. } => self.cover_viewer = None,
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && matches!(event.logical_key, Key::Named(NamedKey::Escape)) =>
+            {
+                self.cover_viewer = None
+            }
+            _ => {}
+        }
+    }
+
+    fn paint_cover_viewer(&mut self) {
+        let Some(c) = self.cover_viewer.as_mut() else { return };
+        let size = c.window.inner_size();
+        if size.width == 0 || size.height == 0 || !Self::resize_surface(&mut c.surface.surface, size, "cover") {
+            return;
+        }
+        let (iw, ih) = c.image.dimensions();
+        let k = (size.width as f64 / iw as f64).min(size.height as f64 / ih as f64);
+        let (dw, dh) = (((iw as f64 * k) as u32).max(1), ((ih as f64 * k) as u32).max(1));
+        let scaled = if (dw, dh) == (iw, ih) {
+            c.image.clone()
+        } else {
+            image::imageops::resize(&c.image, dw, dh, image::imageops::FilterType::Triangle)
+        };
+        let ox = (size.width - dw.min(size.width)) / 2;
+        let oy = (size.height - dh.min(size.height)) / 2;
+        let Ok(mut buf) = c.surface.surface.buffer_mut() else { return };
+        for px in buf.iter_mut() {
+            *px = 0x0010_1114;
+        }
+        for y in 0..dh.min(size.height) {
+            for x in 0..dw.min(size.width) {
+                let p = scaled.get_pixel(x, y).0;
+                buf[((oy + y) * size.width + ox + x) as usize] = (u32::from(p[0]) << 16) | (u32::from(p[1]) << 8) | u32::from(p[2]);
+            }
+        }
+        let _ = buf.present();
     }
 
     fn close_preset_popup(&mut self) {
@@ -6231,6 +6590,92 @@ impl RustampApp {
 impl RustampApp {
     /// Progreso visible en esta ventana: Tools muestra la acción de
     /// biblioteca; Playlist, el análisis de la lista.
+    /// Opción del menú Ordenar.
+    fn sort_menu_pick(&mut self, row: usize) {
+        if let Some(&key) = SORT_KEYS.get(row) {
+            let asc = match self.playlist_sort {
+                Some((k, asc)) if k == key => !asc,
+                _ => true,
+            };
+            self.sort_playlist(key, asc);
+            return;
+        }
+        match row - SORT_KEYS.len() {
+            0 => {
+                if let Some(undo) = self.sort_undo.take() {
+                    let ok = self.state.playlist.write().reorder(&undo).is_some();
+                    if ok {
+                        self.state.persist_library();
+                        self.playlist_sort = None;
+                        self.status_message = "Previous order restored".into();
+                    }
+                }
+            }
+            1 => {
+                // Guardar como: copia con el orden actual y pedir el nombre.
+                let name = self.state.create_playlist_from_current();
+                let index = self.state.library.read().active_index();
+                self.playlist_scroll = 0;
+                self.sort_undo = None;
+                self.playlist_overlay = PlaylistOverlay::RenamePlaylist { index, buffer: name };
+                self.dirty_main = true;
+            }
+            _ => {}
+        }
+        self.dirty_playlist = true;
+    }
+
+    /// Ordena la playlist activa y la guarda con su mismo nombre.
+    fn sort_playlist(&mut self, key: SortKey, asc: bool) {
+        let keys: Vec<SortValue> = {
+            let pl = self.state.playlist.read();
+            pl.entries()
+                .iter()
+                .map(|e| {
+                    let path = e.location.as_path();
+                    let cached = path.and_then(|p| self.analysis_cache.get(p));
+                    let full = cached.and_then(|c| c.full.as_ref());
+                    let title = e.display_title();
+                    let (artist, song) = match title.split_once(" - ") {
+                        Some((a, t)) => (a.trim().to_lowercase(), t.trim().to_lowercase()),
+                        None => (String::new(), title.to_lowercase()),
+                    };
+                    match key {
+                        SortKey::Title => SortValue::Text(song),
+                        SortKey::Artist => SortValue::Text(if artist.is_empty() { song } else { format!("{artist}\u{1f}{song}") }),
+                        SortKey::Bpm => SortValue::Num(full.and_then(|f| f.bpm).or(cached.and_then(|c| c.bpm.map(f64::from)))),
+                        SortKey::Length => SortValue::Num(
+                            e.duration_ms.map(|m| m as f64).or(full.map(|f| f.duration_s * 1000.0)),
+                        ),
+                        SortKey::Key => SortValue::Num(full.and_then(|f| f.camelot.as_deref()).and_then(camelot_rank)),
+                        SortKey::File => SortValue::Text(
+                            path.and_then(|p| p.file_name())
+                                .map(|n| n.to_string_lossy().to_lowercase())
+                                .unwrap_or_else(|| title.to_lowercase()),
+                        ),
+                    }
+                })
+                .collect()
+        };
+        let mut order: Vec<usize> = (0..keys.len()).collect();
+        order.sort_by(|&a, &b| compare_sort_values(&keys[a], &keys[b], asc));
+        let undo = self.state.playlist.write().reorder(&order);
+        if let Some(undo) = undo {
+            self.sort_undo = Some(undo);
+            self.playlist_sort = Some((key, asc));
+            self.state.persist_library();
+            let missing = keys.iter().filter(|k| matches!(k, SortValue::Num(None))).count();
+            let name = self.state.library.read().active_name().to_string();
+            self.status_message = format!(
+                "Sorted by {} {} · saved in \"{name}\"{}",
+                key.label(),
+                if asc { "▲" } else { "▼" },
+                if missing > 0 { format!(" · {missing} without data at the end") } else { String::new() }
+            );
+            self.dirty_main = true;
+        }
+    }
+
     /// Reproduce un archivo suelto (sin cambiar la playlist), p. ej. para
     /// escuchar un candidato de duplicados.
     fn play_path_now(&mut self, path: &Path) {
@@ -6295,6 +6740,32 @@ impl RustampApp {
         } else {
             crate::track_info::OnlineView::Loading
         };
+        let mut playback: Vec<(String, String)> = Vec::new();
+        if !self.normalize_status.is_empty() {
+            let state = if self.normalize_enabled { "" } else { " (Normalize is off)" };
+            let mode = if self.normalize_album { "by album" } else { "by track" };
+            playback.push((
+                "Normalize".into(),
+                format!("{}{state}", self.normalize_status.trim_start_matches("Gain ")),
+            ));
+            playback.push(("Normalize mode".into(), format!("{mode}, target {:.1} LUFS", self.normalize_target_lufs)));
+        }
+        if self.transpose_semitones.abs() > 0.01 {
+            let st = rustamp_skin::theme::semitones_label(self.transpose_semitones);
+            let key = self
+                .current_full
+                .as_ref()
+                .and_then(|f| f.camelot.as_deref())
+                .map(|k| match rustamp_skin::theme::camelot_shift(k, self.transpose_semitones) {
+                    Some(to) => format!(" · key {k} → {to}"),
+                    None => format!(" · key {k} → between keys"),
+                })
+                .unwrap_or_default();
+            playback.push(("Transpose".into(), format!("{st}{key}")));
+        }
+        if self.pitch_lock && (self.playback_rate - 1.0).abs() > 0.001 {
+            playback.push(("Pitch lock".into(), format!("on at {:.2}× (key unchanged)", self.playback_rate)));
+        }
         let layout = crate::track_info::paint(
             img,
             &style,
@@ -6305,6 +6776,7 @@ impl RustampApp {
             self.track_info.as_ref(),
             view,
             online,
+            &playback,
         );
         self.info_content_h = layout.content_h;
         self.info_actions = layout.actions;
@@ -6455,6 +6927,16 @@ impl RustampApp {
         use crate::track_info::InfoAction;
         match action {
             InfoAction::Analyze => self.run_current_track_analysis(),
+            InfoAction::Cover => {
+                let now = std::time::Instant::now();
+                if self.last_cover_click.is_some_and(|t| now.duration_since(t).as_millis() < 450) {
+                    self.pending_cover_open = true;
+                    self.last_cover_click = None;
+                } else {
+                    self.last_cover_click = Some(now);
+                    self.status_message = "Double-click the cover to see it large".into();
+                }
+            }
             InfoAction::ShowInFolder => {
                 if let Some(p) = self.track_info.as_ref().map(|i| i.path.clone()) {
                     self.status_message = match crate::reveal::show_in_folder(&p) {
@@ -6618,5 +7100,100 @@ mod len_tests {
     fn track_len() {
         assert_eq!(super::format_track_len(225_000), "3:45");
         assert_eq!(super::format_track_len(3_730_000), "1:02:10");
+    }
+}
+
+/// Claves del menú Ordenar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SortKey {
+    Title,
+    Artist,
+    Bpm,
+    Length,
+    Key,
+    File,
+}
+
+const SORT_KEYS: [SortKey; 6] = [SortKey::Title, SortKey::Artist, SortKey::Bpm, SortKey::Length, SortKey::Key, SortKey::File];
+
+impl SortKey {
+    fn label(self) -> &'static str {
+        match self {
+            SortKey::Title => "title",
+            SortKey::Artist => "artist",
+            SortKey::Bpm => "BPM",
+            SortKey::Length => "length",
+            SortKey::Key => "key (Camelot)",
+            SortKey::File => "file name",
+        }
+    }
+}
+
+enum SortValue {
+    Text(String),
+    Num(Option<f64>),
+}
+
+/// Ordena; los que no tienen dato (sin analizar) van siempre al final.
+fn compare_sort_values(a: &SortValue, b: &SortValue, asc: bool) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let o = match (a, b) {
+        (SortValue::Text(x), SortValue::Text(y)) => x.cmp(y),
+        (SortValue::Num(Some(x)), SortValue::Num(Some(y))) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
+        (SortValue::Num(None), SortValue::Num(Some(_))) => return Ordering::Greater,
+        (SortValue::Num(Some(_)), SortValue::Num(None)) => return Ordering::Less,
+        _ => Ordering::Equal,
+    };
+    if asc { o } else { o.reverse() }
+}
+
+/// "8A" → 8.0, "8B" → 8.5 (para ordenar por la rueda Camelot).
+fn camelot_rank(c: &str) -> Option<f64> {
+    let c = c.trim();
+    let (num, letter) = c.split_at(c.len().checked_sub(1)?);
+    let n: f64 = num.parse().ok()?;
+    match letter {
+        "A" | "a" => Some(n),
+        "B" | "b" => Some(n + 0.5),
+        _ => None,
+    }
+}
+
+/// Textos del menú Ordenar (y si cada opción está disponible).
+fn sort_menu_labels(current: Option<(SortKey, bool)>, can_undo: bool) -> Vec<(String, bool)> {
+    let mut v: Vec<(String, bool)> = SORT_KEYS
+        .iter()
+        .map(|k| {
+            let mark = match current {
+                Some((c, asc)) if c == *k => if asc { "  ▲ (click: ▼)" } else { "  ▼ (click: ▲)" },
+                _ => "",
+            };
+            let mut name = k.label().to_string();
+            if let Some(first) = name.get_mut(0..1) {
+                first.make_ascii_uppercase();
+            }
+            (format!("Sort by {name}{mark}"), true)
+        })
+        .collect();
+    v.push(("Undo last sort".into(), can_undo));
+    v.push(("Save as new playlist…".into(), true));
+    v
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+
+    #[test]
+    fn camelot_and_missing_last() {
+        assert_eq!(camelot_rank("8A"), Some(8.0));
+        assert_eq!(camelot_rank("12B"), Some(12.5));
+        assert_eq!(camelot_rank("x"), None);
+        let vals = vec![SortValue::Num(None), SortValue::Num(Some(120.0)), SortValue::Num(Some(90.0))];
+        let mut o: Vec<usize> = (0..3).collect();
+        o.sort_by(|&a, &b| compare_sort_values(&vals[a], &vals[b], false));
+        assert_eq!(o, vec![1, 2, 0]);
+        o.sort_by(|&a, &b| compare_sort_values(&vals[a], &vals[b], true));
+        assert_eq!(o, vec![2, 1, 0]);
     }
 }

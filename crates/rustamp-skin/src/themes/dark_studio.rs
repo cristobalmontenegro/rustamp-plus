@@ -20,10 +20,12 @@ pub const PL_H: u32 = 268;
 /// Mismo ancho que la principal y la playlist: se acoplan en columna.
 pub const EQ_W: u32 = MAIN_W;
 pub const EQ_H: u32 = 141;
-pub const SETTINGS_W: u32 = 300;
+pub const SETTINGS_W: u32 = 368;
 pub const SETTINGS_H: u32 = 252;
 /// Settings → Mix: y de la barra de crossfade.
 const MIX_SLIDER_Y: i32 = 140;
+/// Fila del control segmentado de Settings (bajo las dos líneas de ayuda).
+const SEGMENT_Y: i32 = 216;
 pub const TOOLS_W: u32 = 420;
 pub const TOOLS_H: u32 = 320;
 /// Panel de herramientas (más grande: lista, vista previa, historial).
@@ -120,11 +122,11 @@ mod layout {
     pub const TRANSPORT_Y: i32 = 92;
     pub const BTN: i32 = 24;
     pub const BTN_PLAY: i32 = 30;
-    pub const TOGGLE: i32 = 22;
+    pub const TOGGLE: i32 = 20;
     pub const SETTINGS_BTN: i32 = 22;
     /// Fila de iconos a la derecha del transporte (shuffle / repeat / mix / normalize / pitch).
     pub const TOGGLE_ROW_Y: i32 = 122;
-    pub const TOGGLE_ROW_X: i32 = 166;
+    pub const TOGGLE_ROW_X: i32 = 157;
     /// Fila de velocidad (y / +) y pitch.
     pub const SPEED_ROW_Y: i32 = 118;
     /// Fila de herramientas.
@@ -541,32 +543,39 @@ impl DarkStudioTheme {
             button: SkinButton::Shuffle,
         });
         r.push(HitRegion {
-            x: toggle_x0 + sx(layout::TOGGLE + 4, s),
+            x: toggle_x0 + sx(layout::TOGGLE + 3, s),
             y: toggle_y,
             w: sx(layout::TOGGLE, s),
             h: sx(layout::TOGGLE, s),
             button: SkinButton::Repeat,
         });
         r.push(HitRegion {
-            x: toggle_x0 + sx(2 * (layout::TOGGLE + 4), s),
+            x: toggle_x0 + sx(2 * (layout::TOGGLE + 3), s),
             y: toggle_y,
             w: sx(layout::TOGGLE, s),
             h: sx(layout::TOGGLE, s),
             button: SkinButton::ToggleMixButton,
         });
         r.push(HitRegion {
-            x: toggle_x0 + sx(3 * (layout::TOGGLE + 4), s),
+            x: toggle_x0 + sx(3 * (layout::TOGGLE + 3), s),
             y: toggle_y,
             w: sx(layout::TOGGLE, s),
             h: sx(layout::TOGGLE, s),
             button: SkinButton::NormalizeToggle,
         });
         r.push(HitRegion {
-            x: toggle_x0 + sx(4 * (layout::TOGGLE + 4), s),
+            x: toggle_x0 + sx(4 * (layout::TOGGLE + 3), s),
             y: toggle_y,
             w: sx(layout::TOGGLE, s),
             h: sx(layout::TOGGLE, s),
             button: SkinButton::TogglePitchLock,
+        });
+        r.push(HitRegion {
+            x: toggle_x0 + sx(5 * (layout::TOGGLE + 3), s),
+            y: toggle_y,
+            w: sx(layout::TOGGLE, s),
+            h: sx(layout::TOGGLE, s),
+            button: SkinButton::BpmSyncButton,
         });
         // Bottom dock: EQ · Playlist · Settings
         let dock_y = sx(layout::DOCK_Y, s);
@@ -669,13 +678,15 @@ impl DarkStudioTheme {
         let plus_w = sx(18, s);
         let minus_w = sx(18, s);
         let rescan_w = sx(20, s);
+        let sort_w = sx(20, s);
         let name_w = ((w as i32)
             - pad * 2
             - plus_w
             - minus_w
             - rescan_w
+            - sort_w
             - chip_w
-            - sx(12, s))
+            - sx(20, s))
             .max(sx(72, s));
         r.push(HitRegion {
             x: pad,
@@ -705,6 +716,13 @@ impl DarkStudioTheme {
             w: rescan_w,
             h: tb_h,
             button: SkinButton::LibraryRescan,
+        });
+        r.push(HitRegion {
+            x: pad + name_w + sx(4, s) + plus_w + sx(4, s) + minus_w + sx(4, s) + rescan_w + sx(4, s),
+            y: tb_y,
+            w: sort_w,
+            h: tb_h,
+            button: SkinButton::PlaylistSort,
         });
         r.push(HitRegion {
             x: w as i32 - chip_w - pad,
@@ -910,8 +928,8 @@ impl DarkStudioTheme {
             h: sx(14, s),
             button: SkinButton::Close,
         });
-        // Pestañas: Appearance | Mix | Normalize | BPM Sync
-        for index in 0..4 {
+        // Pestañas: Appearance | Mix | Normalize | BPM Sync | Pitch
+        for index in 0..5 {
             r.push(HitRegion {
                 x: sx(layout::PAD + index as i32 * 72, s),
                 y: sx(layout::TAB_Y, s),
@@ -958,7 +976,7 @@ impl DarkStudioTheme {
                 button: SkinButton::NormalizeToggle,
             });
             r.push(Self::settings_slider_hit(SkinButton::NormalizeSlider, s));
-        } else {
+        } else if tab == 3 {
             // BPM Sync: on/off + tempo objetivo.
             r.push(HitRegion {
                 x: sx(SETTINGS_W as i32 - layout::PAD - 44, s),
@@ -968,8 +986,48 @@ impl DarkStudioTheme {
                 button: SkinButton::BpmSyncToggle,
             });
             r.push(Self::settings_slider_hit(SkinButton::BpmSlider, s));
+        } else {
+            // Pitch: pitch fijo on/off + transponer + calidad.
+            r.push(HitRegion {
+                x: sx(SETTINGS_W as i32 - layout::PAD - 44, s),
+                y: sx(82, s),
+                w: sx(38, s),
+                h: sx(18, s),
+                button: SkinButton::TogglePitchLock,
+            });
+            r.push(Self::settings_slider_hit(SkinButton::TransposeSlider, s));
+        }
+        // Control segmentado (Normalize: modo; Pitch: calidad).
+        let options = match tab {
+            2 => 2,
+            4 => 3,
+            _ => 0,
+        };
+        for i in 0..options {
+            let (x, w) = Self::segment_rect(i, options);
+            r.push(HitRegion {
+                x: sx(x, s),
+                y: sx(SEGMENT_Y, s),
+                w: sx(w, s),
+                h: sx(20, s),
+                button: if tab == 2 {
+                    SkinButton::NormalizeMode(i == 1)
+                } else {
+                    SkinButton::PitchQuality(i as u8)
+                },
+            });
         }
         r
+    }
+
+    /// Posición (x, ancho) lógica de la opción `i` de `n` del control
+    /// segmentado de Settings (alineado a la derecha).
+    fn segment_rect(i: usize, n: usize) -> (i32, i32) {
+        let total = 216;
+        let gap = 4;
+        let w = (total - gap * (n as i32 - 1)) / n as i32;
+        let x0 = SETTINGS_W as i32 - layout::PAD - total;
+        (x0 + i as i32 * (w + gap), w)
     }
     /// Zona de la barra de Settings (alta para acertar fácil).
     fn settings_slider_hit(button: SkinButton, s: u32) -> HitRegion {
@@ -1184,13 +1242,13 @@ impl Theme for DarkStudioTheme {
         self.resources.icons.blit(
             &mut img,
             IconId::Shuffle,
-            su(toggle_x0 as u32 + 4, s),
-            su(toggle_y as u32 + 4, s),
+            su(toggle_x0 as u32 + 3, s),
+            su(toggle_y as u32 + 3, s),
             su(icon_sz, s),
         );
 
         // Repeat (con "1" cuando repite una sola canción).
-        let repeat_x = toggle_x0 + toggle_size + 4;
+        let repeat_x = toggle_x0 + toggle_size + 3;
         Self::rounded_fill(
             &mut img,
             su(repeat_x as u32, s),
@@ -1211,14 +1269,14 @@ impl Theme for DarkStudioTheme {
         self.resources.icons.blit_tinted(
             &mut img,
             rep_icon,
-            su((repeat_x + 4) as u32, s),
-            su(toggle_y as u32 + 4, s),
+            su((repeat_x + 3) as u32, s),
+            su(toggle_y as u32 + 3, s),
             su(icon_sz, s),
             rep_rgb,
         );
 
         // Mix (flechas entrelazadas) — activa/desactiva el crossfade.
-        let mix_x = toggle_x0 + 2 * (toggle_size + 4);
+        let mix_x = toggle_x0 + 2 * (toggle_size + 3);
         let mix_bg = if ctx.mix_enabled { ACCENT } else { PANEL2 };
         Self::rounded_fill(
             &mut img,
@@ -1232,13 +1290,13 @@ impl Theme for DarkStudioTheme {
         self.resources.icons.blit(
             &mut img,
             IconId::Mix,
-            su(mix_x as u32 + 4, s),
-            su(toggle_y as u32 + 4, s),
+            su(mix_x as u32 + 3, s),
+            su(toggle_y as u32 + 3, s),
             su(icon_sz, s),
         );
 
         // Normalize (niveles bajo un techo) — on/off.
-        let norm_x = toggle_x0 + 3 * (toggle_size + 4);
+        let norm_x = toggle_x0 + 3 * (toggle_size + 3);
         let norm_bg = if ctx.normalize_enabled { ACCENT } else { PANEL2 };
         Self::rounded_fill(
             &mut img,
@@ -1252,13 +1310,13 @@ impl Theme for DarkStudioTheme {
         self.resources.icons.blit(
             &mut img,
             IconId::Normalize,
-            su(norm_x as u32 + 4, s),
-            su(toggle_y as u32 + 4, s),
+            su(norm_x as u32 + 3, s),
+            su(toggle_y as u32 + 3, s),
             su(icon_sz, s),
         );
 
         // Pitch lock (nota: tono constante) — on/off.
-        let pitch_icon_x = toggle_x0 + 4 * (toggle_size + 4);
+        let pitch_icon_x = toggle_x0 + 4 * (toggle_size + 3);
         let pitch_icon_bg = if ctx.pitch_lock { ACCENT } else { PANEL2 };
         Self::rounded_fill(
             &mut img,
@@ -1272,10 +1330,29 @@ impl Theme for DarkStudioTheme {
         self.resources.icons.blit(
             &mut img,
             IconId::Pitch,
-            su(pitch_icon_x as u32 + 4, s),
-            su(toggle_y as u32 + 4, s),
+            su(pitch_icon_x as u32 + 3, s),
+            su(toggle_y as u32 + 3, s),
             su(icon_sz, s),
         );
+        // BPM Sync (metrónomo) — on/off; el tempo objetivo va en el tooltip.
+        let bpm_x = toggle_x0 + 5 * (toggle_size + 3);
+        Self::rounded_fill(
+            &mut img,
+            su(bpm_x as u32, s),
+            su(toggle_y as u32, s),
+            su(toggle_size as u32, s),
+            su(toggle_size as u32, s),
+            su(5, s),
+            if ctx.bpm_sync_enabled { ACCENT } else { PANEL2 },
+        );
+        self.resources.icons.blit(
+            &mut img,
+            IconId::Metronome,
+            su(bpm_x as u32 + 3, s),
+            su(toggle_y as u32 + 3, s),
+            su(icon_sz, s),
+        );
+
 
         let total = layout::BTN * 3 + layout::BTN_PLAY + layout::REVERSE_BTN + 2 + 6 + 10 * 3;
         let start = (MAIN_W as i32 - total) / 2;
@@ -1540,9 +1617,10 @@ impl Theme for DarkStudioTheme {
         let plus_w = su(18, s);
         let minus_w = su(18, s);
         let rescan_w = su(20, s);
+        let sort_w = su(20, s);
         let icon_sz = su(12, s);
         let name_w = w
-            .saturating_sub(pad * 2 + plus_w + minus_w + rescan_w + chip_w + su(12, s))
+            .saturating_sub(pad * 2 + plus_w + minus_w + rescan_w + sort_w + chip_w + su(20, s))
             .max(su(72, s));
         Self::rounded_fill(&mut img, pad, tb_y, name_w, tb_h, su(4, s), PANEL2);
         self.resources.icons.blit(
@@ -1596,6 +1674,10 @@ impl Theme for DarkStudioTheme {
             tb_y + (tb_h.saturating_sub(rescan_icon)) / 2,
             rescan_icon,
         );
+        // Botón "Ordenar": tres barras de largo creciente.
+        let sort_x = rescan_x + rescan_w + su(4, s);
+        Self::rounded_fill(&mut img, sort_x, tb_y, sort_w, tb_h, su(4, s), PANEL2);
+        sort_glyph(&mut img, sort_x, tb_y, sort_w, tb_h, s, TEXT);
         let chip_bg = if ctx.favorites_filter { ACCENT_DIM } else { PANEL2 };
         Self::rounded_fill(&mut img, chip_x, tb_y, chip_w, tb_h, su(4, s), chip_bg);
         let star = if ctx.favorites_filter {
@@ -2006,7 +2088,7 @@ impl Theme for DarkStudioTheme {
         self.title_bar_close_only(&mut img, "Settings", s, w);
 
         // Pestañas: Appearance | Mix | Normalize | BPM Sync
-        let tabs = ["Appearance", "Mix", "Normalize", "BPM Sync"];
+        let tabs = ["Appearance", "Mix", "Normalize", "BPM Sync", "Pitch"];
         for (index, label) in tabs.iter().enumerate() {
             let tab_bg = if ctx.settings_tab == index { ACCENT } else { PANEL2 };
             let tab_x = su((layout::PAD + index as i32 * 72) as u32, s);
@@ -2035,16 +2117,8 @@ impl Theme for DarkStudioTheme {
             );
         }
 
-        if ctx.settings_tab == 1 || ctx.settings_tab == 2 || ctx.settings_tab == 3 {
-            let is_mix = ctx.settings_tab == 1;
-            let is_normalize = ctx.settings_tab == 2;
-            let (section, enabled, row_y) = if is_mix {
-                ("Crossfade", ctx.mix_enabled, su(78, s))
-            } else if is_normalize {
-                ("Normalize", ctx.normalize_enabled, su(78, s))
-            } else {
-                ("BPM Sync", ctx.bpm_sync_enabled, su(78, s))
-            };
+        if let Some((section, toggle_label, enabled)) = crate::theme::settings_toggle(ctx) {
+            let row_y = su(78, s);
             self.draw(
                 &mut img,
                 su(layout::PAD as u32, s),
@@ -2067,7 +2141,7 @@ impl Theme for DarkStudioTheme {
                 &mut img,
                 su(layout::PAD as u32 + 10, s),
                 row_y + su(6, s),
-                "Enabled",
+                toggle_label,
                 image::Rgba(TEXT),
                 s,
             );
@@ -2100,7 +2174,7 @@ impl Theme for DarkStudioTheme {
                 &mut img,
                 su(layout::PAD as u32, s),
                 opts_y,
-                if is_mix { "Duration" } else if is_normalize { "Target loudness" } else { "Target tempo" },
+                crate::theme::settings_slider_title(ctx.settings_tab),
                 image::Rgba(MUTED),
                 s,
             );
@@ -2148,6 +2222,40 @@ impl Theme for DarkStudioTheme {
                         hint,
                         image::Rgba(MUTED),
                         s,
+                    );
+                }
+            }
+            if let Some(seg) = crate::theme::settings_segmented(ctx) {
+                self.draw(
+                    &mut img,
+                    su(layout::PAD as u32, s),
+                    su(SEGMENT_Y as u32 + 4, s),
+                    seg.label,
+                    image::Rgba(MUTED),
+                    s,
+                );
+                let n = seg.options.len();
+                for (i, label) in seg.options.iter().enumerate() {
+                    let (x, sw) = Self::segment_rect(i, n);
+                    let on = i == seg.selected;
+                    Self::rounded_fill(
+                        &mut img,
+                        su(x as u32, s),
+                        su(SEGMENT_Y as u32, s),
+                        su(sw as u32, s),
+                        su(20, s),
+                        su(4, s),
+                        if on { ACCENT } else { PANEL2 },
+                    );
+                    self.draw_centered(
+                        &mut img,
+                        su(x as u32, s),
+                        su(SEGMENT_Y as u32 + 4, s),
+                        su(sw as u32, s),
+                        label,
+                        image::Rgba(if on { [18, 20, 26, 255] } else { TEXT }),
+                        s,
+                        ui_font::TextSize::Body,
                     );
                 }
             }
@@ -2379,5 +2487,24 @@ impl Theme for DarkStudioTheme {
 impl Default for DarkStudioTheme {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Icono de ordenar: tres barras horizontales de largo creciente.
+pub(crate) fn sort_glyph(img: &mut RgbaImage, x: u32, y: u32, w: u32, h: u32, s: u32, color: [u8; 4]) {
+    let bar_h = su(2, s).max(1);
+    let gap = su(2, s).max(1);
+    let total = bar_h * 3 + gap * 2;
+    let top = y + h.saturating_sub(total) / 2;
+    let full = w.saturating_sub(su(8, s)).max(3);
+    let left = x + (w - full) / 2;
+    for i in 0..3u32 {
+        let len = full * (i + 2) / 4;
+        let by = top + i * (bar_h + gap);
+        for yy in by..(by + bar_h).min(img.height()) {
+            for xx in left..(left + len).min(img.width()) {
+                img.put_pixel(xx, yy, image::Rgba(color));
+            }
+        }
     }
 }

@@ -32,9 +32,10 @@ así el dock deja de mostrar una rueda dentada. Para rehacerlo o quitarlo:
 - **Reproductor** (`rustamp`): ventana principal, playlist, ecualizador de 10
   bandas con 18 presets y presets propios, 3 temas, plugins DSP nativos.
 - **Añadidos**: velocidad 0.10–4.00× (paso 0.01×) con tono constante opcional,
-  reproducción hacia atrás continua, normalización de volumen, sincronización
-  por BPM, crossfade solapado de 0 a 30 s, teclas multimedia, y todo se
-  recuerda al cerrar.
+  transponer ±12 semitonos, reproducción hacia atrás continua, normalización
+  de volumen por pista o por álbum (con ReplayGain), sincronización por BPM,
+  crossfade solapado de 0 a 30 s (también al saltar de pista), ordenar
+  playlists, teclas multimedia, y todo se recuerda al cerrar.
 - **Track Info** (botón ⓘ): carátula, todas las etiquetas y el análisis
   completo de la pista (BPM, tonalidad/Camelot, LUFS, LRA, picos, RMS, DR,
   ReplayGain, silencios, recortes, estado del archivo). Las pistas se analizan
@@ -42,7 +43,9 @@ así el dock deja de mostrar una rueda dentada. Para rehacerlo o quitarlo:
 - **Herramientas de biblioteca** (ventana *Tools* y `rustamp tools`):
   renombrar, organizar, consolidar, completar metadatos (MusicBrainz),
   duplicados (hash exacto + Chromaprint/AcoustID), descargar (pegar un enlace
-  de Spotify/YouTube en "+ URL") y comprobar dependencias.
+  de Spotify/YouTube en "+ URL") y comprobar dependencias. Siempre con vista
+  previa (nada se toca), confirmación, avance paso a paso, historial y
+  **Deshacer**; en la terminal simula por defecto (`--apply` para aplicar).
 
 ### Atajos de RustAMP+
 

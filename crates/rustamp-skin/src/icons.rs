@@ -34,6 +34,7 @@ pub enum IconId {
     Info,
     /// Repeat loop with a "1": repeat the current track.
     RepeatOne,
+    Metronome,
 }
 
 impl IconId {
@@ -60,6 +61,7 @@ impl IconId {
             IconId::Pitch => include_str!("../assets/icons/pitch.svg"),
             IconId::Info => include_str!("../assets/icons/info.svg"),
             IconId::RepeatOne => include_str!("../assets/icons/repeat_one.svg"),
+            IconId::Metronome => include_str!("../assets/icons/metronome.svg"),
         }
     }
 }

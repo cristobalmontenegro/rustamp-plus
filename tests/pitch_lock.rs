@@ -131,3 +131,59 @@ fn pitch_lock_keeps_the_tone_while_changing_tempo() {
         assert!((1.7..=2.3).contains(&secs), "pitch_lock={pitch_lock}: duración {secs:.2}s");
     }
 }
+
+/// Comprobación con música real (manual): `PITCH_IN=pista.wav cargo test
+/// -p rustamp-tests --test pitch_lock real_music -- --ignored --nocapture`.
+/// Pasa la pista por el conversor como el motor (trozos de 1024) y compara
+/// la tonalidad detectada y la duración; deja los WAV junto a la entrada
+/// para escucharlos.
+#[test]
+#[ignore]
+fn real_music_key_and_length() {
+    use rustamp_audio::convert::StretchQuality;
+    let Ok(input) = std::env::var("PITCH_IN") else { return };
+    let mut reader = hound::WavReader::open(&input).expect("wav");
+    let spec = reader.spec();
+    let ch = spec.channels as usize;
+    let src: Vec<f32> = reader
+        .samples::<i16>()
+        .map(|s| s.unwrap() as f32 / 32768.0)
+        .collect();
+    let mono = |v: &[f32]| -> Vec<f32> { v.chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect() };
+    let key0 = rustamp_tools::analysis::detect_key(&mono(&src), spec.sample_rate as f64);
+    println!("original: {:?} · {:.1} s", key0, src.len() as f64 / ch as f64 / spec.sample_rate as f64);
+    for (rate, lock, st, q, tag) in [
+        (0.8, true, 0.0, StretchQuality::Normal, "080-lock"),
+        (1.25, true, 0.0, StretchQuality::Normal, "125-lock"),
+        (1.25, true, 0.0, StretchQuality::High, "125-lock-high"),
+        (1.25, false, 0.0, StretchQuality::Normal, "125-free"),
+        (1.0, true, 2.0, StretchQuality::Normal, "100-plus2"),
+    ] {
+        let mut c = OutputConverter::new();
+        c.set_quality(q);
+        c.set_rate(rate);
+        c.set_pitch_lock(lock);
+        c.set_transpose(st);
+        c.configure(spec.sample_rate, ch, spec.sample_rate, ch);
+        let mut out = Vec::new();
+        for chunk in src.chunks(1024 * ch) {
+            c.push_src(chunk);
+            out.extend(c.take(c.available()));
+        }
+        c.flush();
+        out.extend(c.take(c.available()));
+        let key = rustamp_tools::analysis::detect_key(&mono(&out), spec.sample_rate as f64);
+        println!(
+            "{tag}: {:?} · largo {:.3}× (esperado {:.3}×)",
+            key,
+            out.len() as f64 / src.len() as f64,
+            1.0 / rate
+        );
+        let path = format!("{input}.{tag}.wav");
+        let mut w = hound::WavWriter::create(&path, spec).unwrap();
+        for s in out {
+            w.write_sample((s.clamp(-1.0, 1.0) * 32767.0) as i16).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+}
