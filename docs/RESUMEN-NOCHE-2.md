@@ -1,19 +1,49 @@
 # Resumen noche 2 (2026-12-12)
 
-## Hecho y publicado: v0.3.0
+## Publicado
+
+### v0.3.0
 https://github.com/cristobalmontenegro/rustamp-plus/releases/tag/v0.3.0
-(CI verde Linux/Windows/macOS, AppImage probado). Detalle: docs/release-notes/v0.3.0.md.
+Tools seguro (simular → confirmar → deshacer), ordenar playlists, crossfade al
+saltar, carátula grande, Normalize por pista/álbum, pestaña Pitch, botón BPM
+Sync. Detalle: `docs/release-notes/v0.3.0.md`.
 
-## En curso (sin commit, en el árbol de trabajo)
-- Ventana de letras (Alt+L / botón junto a ⓘ): `rustamp-tools/src/lyrics.rs`
-  (.lrc, SYLT, USLT, LRCLIB opcional con caché, guardar .lrc sin sobrescribir;
-  3 tests OK) y `rustamp-ui/src/lyrics_view.rs`. Compila; **falla**: con un
-  .lrc junto a la pista la ventana dice "No lyrics" — falta depurar
-  `maybe_load_lyrics`/ruta de la pista actual.
-- MPRIS con nombre único por proceso (evita el pánico NameTaken con dos
-  instancias). Sin probar.
+### v0.4.0
+Detalle: `docs/release-notes/v0.4.0.md`.
 
-## Pendiente (0.4.0)
-Editor de etiquetas en Tools, gapless, playlists inteligentes, scrobbling
-(ListenBrainz; Last.fm necesita API key), conversión de formatos, más
-formatos/CUE. Ventana "Playback Speed" → barra (ver GUIA-UI).
+- **Letras** (botón junto a ⓘ, Alt+L): `.lrc`, SYLT, USLT; LRCLIB solo con
+  *Online* activado; clic en una línea = ir a ese momento; barra de desfase;
+  *Save .lrc* con confirmación, sin sobrescribir.
+- **Tools → Editar etiquetas**: varios archivos o uno (filtro por nombre),
+  *Vaciar*, carátula (no cambiar / quitar / imagen), avisos, deshacer.
+- **Tools → Convertir formato**: copias FLAC/WAV en `convertido/`, etiquetas y
+  carátula, nunca sobrescribe, aviso si el original es con pérdida, deshacer.
+- **Gapless** con Mix apagado (Settings → Mix → Mix OFF: Gapless / Short gap).
+- Botones **EQ / Playlist / Tools** como iconos.
+- Dos instancias abiertas: sin error de los controles multimedia.
+
+## Cómo lo probé
+Siempre con una copia de la configuración (`XDG_CONFIG_HOME` aparte) y copias
+de canciones en una carpeta de pruebas; nunca con tu música ni tu config.
+
+- Letras: `.lrc` de prueba (línea resaltada, clic → salto a 56 s, desfase
+  +5,1 s), LRCLIB con Adele (sincronizadas), *Save .lrc* escribió solo en la copia.
+- Editor de etiquetas: cambié Álbum y Género en dos copias, comprobé con
+  `ffprobe`, Deshacer devolvió los valores originales.
+- Conversión: dos MP3 → FLAC; `flac -t` OK, etiquetas copiadas, se reproduce,
+  los MP3 originales con el mismo md5 que antes.
+- Gapless: seno de 8 s partido en `a.wav` + `b.wav`, grabé la salida:
+  8000 ms seguidos sin silencio; con *Short gap* aparecen ~20 ms.
+- `cargo test --workspace --release` en verde; CI en Linux, Windows y macOS.
+
+## Quedó para después
+- Playlists inteligentes (reglas + contador de reproducciones local).
+- Scrobbling (ListenBrainz; Last.fm necesita una API key propia → decisión tuya).
+- Lectura de hojas CUE (un archivo con varias pistas).
+- Conversión a MP3/OGG: no hay codificador libre en Rust puro; habría que
+  depender de un programa externo (ffmpeg/lame). Decisión pendiente.
+
+## Problemas conocidos
+- Windows y macOS solo compilados y empaquetados en CI; probados a mano solo en Linux.
+- En la conversión desde MP3 la copia puede durar unos milisegundos más
+  (relleno del codificador MP3 original).
