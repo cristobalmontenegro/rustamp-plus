@@ -1,0 +1,40 @@
+# cargo-deny: qué licencias pueden entrar en RustAMP+ (lo comprueba el CI).
+# Resumen y razones: docs/LICENCIAS.md.
+
+[graph]
+all-features = true
+
+[licenses]
+# Permisivas. MPL-2.0 es copyleft solo por archivo: se usa sin modificar.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "0BSD",
+    "MPL-2.0",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+# GPL/AGPL y cualquier otra no listada: rechazadas.
+# LGPL: solo LAME (codificador MP3), opcional con la feature "mp3".
+exceptions = [
+    { allow = ["LGPL-3.0"], crate = "mp3lame-sys" },
+    { allow = ["LGPL-3.0"], crate = "mp3lame-encoder" },
+]
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

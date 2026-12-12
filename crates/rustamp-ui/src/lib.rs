@@ -8,6 +8,7 @@ pub mod track_info;
 pub mod lyrics_view;
 pub mod tools_panel;
 mod reveal;
+pub mod licenses;
 #[cfg(target_os = "linux")]
 mod x11_group;
 pub mod windows;

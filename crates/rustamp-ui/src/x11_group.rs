@@ -1,7 +1,7 @@
 //! X11: marca cada panel (EQ, playlist, ajustes…) como transitorio de la
 //! ventana principal (`WM_TRANSIENT_FOR`). El gestor de ventanas los mantiene
 //! encima de ella y los trae al frente juntos al volver a la app, como en
-//! Winamp. En Wayland no hace nada.
+//! reproductores clásicos. En Wayland no hace nada.
 
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;

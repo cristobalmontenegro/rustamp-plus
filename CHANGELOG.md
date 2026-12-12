@@ -14,6 +14,10 @@ Las notas completas de cada versión están en `docs/release-notes/`.
 - Settings → Lyrics: guardar .lrc automáticamente; Analyze también busca letras.
 - MusicBrainz: sin errores 503 (ritmo de 1 consulta/s, reintentos y pausa).
 - Track Info: la valoración (POPM) se ve como estrellas; nombres legibles.
+- Licencias listas para publicar: textos completos en cada paquete y en
+  Settings → Appearance → About & licenses (`rustamp --licenses`), código
+  fuente de LAME en cada release, se puede compilar sin LAME, cargo-deny en
+  el CI. Detalle en docs/LICENCIAS.md.
 
 ## 0.4.1 — 2026-12-12
 

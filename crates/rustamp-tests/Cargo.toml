@@ -10,7 +10,7 @@ hound = "3"
 rustamp-audio = { workspace = true }
 rustamp-core = { workspace = true }
 rustamp-skin = { workspace = true }
-rustamp-tools = { workspace = true }
+rustamp-tools = { workspace = true, features = ["mp3"] }
 tempfile = "3"
 
 [[test]]

@@ -66,6 +66,7 @@ pub fn tooltip_for(button: SkinButton) -> &'static str {
         SkinButton::BpmSyncButton => "BPM Sync: match the tempo to the target · right-click: Settings → BPM Sync",
         SkinButton::LyricsOnlineToggle => "Look up lyrics on LRCLIB (free, no account) when the song has none",
         SkinButton::LyricsExtra(0) => "Write lyrics found online to Artist - Title.lrc next to the song",
+        SkinButton::AboutLicenses => "Version, license and the licenses of everything RustAMP+ uses",
         SkinButton::ScrobbleRow(0) => "Send what you listen to ListenBrainz (OFF = nothing is sent)",
         SkinButton::ScrobbleRow(1) => "Copy your token from listenbrainz.org/settings, then press Paste token",
         SkinButton::ScrobbleRow(2) => "Send what you listen to Last.fm (OFF = nothing is sent)",

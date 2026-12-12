@@ -78,6 +78,8 @@ pub enum SkinButton {
     LyricsExtra(usize),
     /// Settings → Scrobble: fila 0 LB on/off, 1 botón LB, 2 Last.fm on/off, 3 botón Last.fm.
     ScrobbleRow(usize),
+    /// Settings → Appearance: acerca de y licencias.
+    AboutLicenses,
     /// Settings → Pitch: barra de transposición (−12…+12 semitonos).
     TransposeSlider,
     /// Settings → Pitch: calidad (0 rápida, 1 normal, 2 alta).

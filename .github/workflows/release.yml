@@ -40,8 +40,6 @@ jobs:
       - name: Versión
         id: v
         run: echo "version=$(cargo pkgid -p rustamp-app | sed 's/.*[#@]//')" >> "$GITHUB_OUTPUT"
-      - name: Licencias de terceros
-        run: python3 scripts/third_party.py THIRD-PARTY-LICENSES.txt
       - name: Paquete tar.gz
         run: |
           set -eux
@@ -50,6 +48,7 @@ jobs:
           mkdir -p "pkg/$N"
           cp target/release/rustamp packaging/linux/rustamp.desktop packaging/linux/install.sh \
              LICENSE-MIT LICENSE-APACHE NOTICE README.md THIRD-PARTY-LICENSES.txt "pkg/$N/"
+          cp -r LICENSES "pkg/$N/"
           for s in 16 24 32 48 64 128 256 512; do
             mkdir -p "pkg/$N/icons/hicolor/${s}x${s}/apps"
             convert crates/rustamp-app/assets/app-icon.png -resize ${s}x${s} "pkg/$N/icons/hicolor/${s}x${s}/apps/rustamp.png"
@@ -65,6 +64,10 @@ jobs:
           cp target/release/rustamp $A/usr/bin/
           # libxdo no viene en todas las distribuciones: se incluye.
           cp "$(ldconfig -p | awk '/libxdo.so.3 /{print $NF; exit}')" $A/usr/lib/ || true
+          # Licencias: las nuestras, las de terceros y la de libxdo (BSD-3).
+          mkdir -p $A/usr/share/doc/rustamp-plus $A/usr/share/doc/libxdo3
+          cp -r LICENSE-MIT LICENSE-APACHE NOTICE THIRD-PARTY-LICENSES.txt LICENSES $A/usr/share/doc/rustamp-plus/
+          cp /usr/share/doc/libxdo3/copyright $A/usr/share/doc/libxdo3/ || true
           cp packaging/linux/AppRun $A/AppRun
           cp packaging/linux/rustamp.desktop $A/rustamp.desktop
           cp packaging/linux/rustamp.desktop $A/usr/share/applications/
@@ -77,14 +80,22 @@ jobs:
           curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
           ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool $A "RustAMP-Plus-$V-linux-x86_64.AppImage"
+      - name: Código fuente de LAME (LGPL)
+        run: |
+          set -eux
+          # El código exacto de LAME que va dentro del programa (crate mp3lame-sys).
+          cargo fetch --locked
+          D=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/mp3lame-sys-* | head -1)
+          tar -C "$(dirname "$D")" -czf "LAME-source-$(basename "$D").tar.gz" "$(basename "$D")"
       - name: Sumas SHA-256
-        run: sha256sum RustAMP-Plus-*.tar.gz RustAMP-Plus-*.AppImage > SHA256SUMS-linux.txt
+        run: sha256sum RustAMP-Plus-*.tar.gz RustAMP-Plus-*.AppImage LAME-source-*.tar.gz > SHA256SUMS-linux.txt
       - uses: actions/upload-artifact@v4
         with:
           name: linux
           path: |
             RustAMP-Plus-*.tar.gz
             RustAMP-Plus-*.AppImage
+            LAME-source-*.tar.gz
             SHA256SUMS-linux.txt
           if-no-files-found: error
 
@@ -99,8 +110,6 @@ jobs:
           key: release-windows
       - name: Compilar
         run: cargo build --release -p rustamp-app --locked
-      - name: Licencias de terceros
-        run: python scripts/third_party.py THIRD-PARTY-LICENSES.txt
       - name: Paquetes
         shell: pwsh
         run: |
@@ -110,6 +119,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "pkg/$n" | Out-Null
           Copy-Item target/release/rustamp.exe, LICENSE-MIT, LICENSE-APACHE, README.md, THIRD-PARTY-LICENSES.txt "pkg/$n"
           Copy-Item NOTICE "pkg/$n/NOTICE.txt"
+          Copy-Item -Recurse LICENSES "pkg/$n/LICENSES"
           Compress-Archive -Path "pkg/$n" -DestinationPath "$n.zip"
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
@@ -146,8 +156,6 @@ jobs:
         run: |
           cargo build --release -p rustamp-app --locked --target aarch64-apple-darwin
           cargo build --release -p rustamp-app --locked --target x86_64-apple-darwin
-      - name: Licencias de terceros
-        run: python3 scripts/third_party.py THIRD-PARTY-LICENSES.txt
       - name: RustAMP+.app y .dmg
         run: |
           set -eux
@@ -165,7 +173,7 @@ jobs:
             sips -z $d $d crates/rustamp-app/assets/app-icon.png --out $ICONSET/icon_${s}x${s}@2x.png
           done
           iconutil -c icns $ICONSET -o "$APP/Contents/Resources/rustamp.icns"
-          cp LICENSE-MIT LICENSE-APACHE NOTICE THIRD-PARTY-LICENSES.txt "$APP/Contents/Resources/"
+          cp -r LICENSE-MIT LICENSE-APACHE NOTICE THIRD-PARTY-LICENSES.txt LICENSES "$APP/Contents/Resources/"
           # Firma ad-hoc (sin cuenta de Apple): evita "dañado" en Apple Silicon.
           codesign --force --deep --sign - "$APP"
           mkdir dmg

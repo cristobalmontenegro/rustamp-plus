@@ -962,6 +962,8 @@ impl DarkStudioTheme {
                 h: sx(layout::SCALE_H, s),
                 button: SkinButton::UiScale,
             });
+            let (x, y, w, h) = crate::theme::about_hit(layout::PAD);
+            r.push(HitRegion { x: sx(x, s), y: sx(y, s), w: sx(w, s), h: sx(h, s), button: SkinButton::AboutLicenses });
         } else if tab == 1 {
             // Mix: on/off + duración en segundos.
             r.push(HitRegion {
@@ -2450,6 +2452,18 @@ impl Theme for DarkStudioTheme {
                 s,
                 ui_font::TextSize::Caption,
             );
+        }
+
+        // Acerca de / licencias.
+        {
+            use crate::theme::{ABOUT_BTN_W, ABOUT_H, ABOUT_LABEL, ABOUT_Y};
+            let y = su(ABOUT_Y as u32, s);
+            let pad = su(layout::PAD as u32, s);
+            self.draw(&mut img, pad, y + su(6, s), ABOUT_LABEL, image::Rgba(MUTED), s);
+            let bw = su(ABOUT_BTN_W as u32, s);
+            let bx = w - pad - bw;
+            Self::rounded_fill(&mut img, bx, y, bw, su(ABOUT_H as u32, s), su(4, s), PANEL2);
+            self.draw_centered(&mut img, bx, y + su(6, s), bw, "About & licenses", image::Rgba(TEXT), s, ui_font::TextSize::Body);
         }
 
         let _ = h;

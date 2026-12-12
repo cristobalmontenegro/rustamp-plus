@@ -942,6 +942,8 @@ impl RustampClassicTheme {
                 h: sx(10, s),
                 button: SkinButton::UiScale,
             });
+            let (x, y, w, h) = crate::theme::about_hit(8);
+            r.push(HitRegion { x: sx(x, s), y: sx(y, s), w: sx(w, s), h: sx(h, s), button: SkinButton::AboutLicenses });
         } else if tab == 1 {
             // Mix: on/off + duración en segundos.
             r.push(HitRegion {
@@ -2245,6 +2247,18 @@ impl Theme for RustampClassicTheme {
                 image::Rgba(TITLE_ACT),
                 s,
             );
+        }
+
+        // Acerca de / licencias.
+        {
+            use crate::theme::{ABOUT_BTN_W, ABOUT_H, ABOUT_LABEL, ABOUT_Y};
+            let y = ABOUT_Y as u32;
+            self.draw(&mut img, su(8, s), su(y + 7, s), ABOUT_LABEL, image::Rgba(FACE_LT), s);
+            let bx = SETTINGS_W - 8 - ABOUT_BTN_W as u32;
+            Self::button(&mut img, su(bx, s), su(y, s), su(ABOUT_BTN_W as u32, s), su(ABOUT_H as u32, s), false);
+            let label = "About & licenses";
+            let cx = self.centered_caption_x(su(bx, s), su(ABOUT_BTN_W as u32, s), label, s);
+            self.draw_caption(&mut img, cx, su(y + 8, s), label, image::Rgba(TITLE_ACT), s);
         }
 
         let _ = h;

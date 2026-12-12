@@ -349,6 +349,11 @@ fn main() {
         }
         return;
     }
+    if args.iter().any(|a| a == "--licenses") {
+        use std::io::Write;
+        let _ = std::io::stdout().write_all(rustamp_ui::licenses::full_text().as_bytes());
+        return;
+    }
     #[cfg(target_os = "linux")]
     if args.iter().any(|a| a == "--install-desktop" || a == "--uninstall-desktop") {
         let result = if args.iter().any(|a| a == "--uninstall-desktop") {
@@ -414,7 +419,7 @@ fn main() {
 fn print_usage() {
     println!(
         "\
-RustAMP — a nostalgic media player
+RustAMP+ — music player with library tools
 
 Usage:
   rustamp.exe              Start the player (no console, no API)
@@ -423,6 +428,7 @@ Usage:
   rustamp.exe --dev-test   Run the automated API smoke test
   rustamp tools [cmd]      Library tools (rename, organize, complete,
                            dedupe, download, config, deps…); `rustamp tools --help`
+  rustamp --licenses       License of RustAMP+ and of everything it includes
   rustamp --install-desktop    (Linux) Menu entry + icon for this user
   rustamp --uninstall-desktop  (Linux) Remove them
 

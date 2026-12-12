@@ -43,8 +43,12 @@ pub enum ConvertFormat {
 }
 
 impl ConvertFormat {
-    pub const ALL: [ConvertFormat; 5] =
-        [ConvertFormat::Flac, ConvertFormat::Wav, ConvertFormat::Mp3, ConvertFormat::Ogg, ConvertFormat::Opus];
+    /// Formatos que ofrece esta compilación (MP3 solo con la feature "mp3").
+    pub const ALL: &'static [ConvertFormat] = if cfg!(feature = "mp3") {
+        &[ConvertFormat::Flac, ConvertFormat::Wav, ConvertFormat::Mp3, ConvertFormat::Ogg, ConvertFormat::Opus]
+    } else {
+        &[ConvertFormat::Flac, ConvertFormat::Wav, ConvertFormat::Ogg, ConvertFormat::Opus]
+    };
     pub fn label(self) -> &'static str {
         match self {
             ConvertFormat::Flac => "FLAC",
@@ -255,6 +259,12 @@ fn convert_lossy(from: &Path, to: &Path, target: ConvertTarget, progress: &Progr
     Ok(())
 }
 
+#[cfg(not(feature = "mp3"))]
+fn encode_mp3(_pcm: &Pcm, _target: ConvertTarget) -> Result<Vec<u8>> {
+    bail!("esta compilación de RustAMP+ no incluye el codificador MP3 (LAME)")
+}
+
+#[cfg(feature = "mp3")]
 fn encode_mp3(pcm: &Pcm, target: ConvertTarget) -> Result<Vec<u8>> {
     use mp3lame_encoder::{Bitrate, Builder, FlushNoGap, InterleavedPcm, MonoPcm, Quality, VbrMode};
     let err = |what: &str| anyhow::anyhow!("MP3: no se pudo configurar {what}");
@@ -548,7 +558,10 @@ mod tests {
             ConvertTarget::OggQ8,
             ConvertTarget::Opus128,
             ConvertTarget::Opus192,
-        ] {
+        ]
+        .into_iter()
+        .filter(|t| cfg!(feature = "mp3") || t.format() != ConvertFormat::Mp3)
+        {
             let out = dir.path().join(format!("t-{target:?}.{}", target.ext()));
             convert_file(&src, &out, target, &Progress::default()).unwrap_or_else(|e| panic!("{target:?}: {e:#}"));
             if let Ok(d) = std::env::var("KEEP_CONVERTED") {

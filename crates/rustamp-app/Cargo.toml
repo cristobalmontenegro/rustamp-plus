@@ -44,4 +44,6 @@ winresource = "0.1"
 tempfile = "3"
 
 [features]
-default = []
+default = ["mp3"]
+# Convertir a MP3 con LAME (LGPL-2.0+). `--no-default-features` compila sin LAME.
+mp3 = ["rustamp-tools/mp3"]

@@ -62,7 +62,8 @@ rustamp-skin = { path = "crates/rustamp-skin" }
 rustamp-ui = { path = "crates/rustamp-ui" }
 rustamp-plugin-api = { path = "crates/rustamp-plugin-api" }
 rustamp-plugin-host = { path = "crates/rustamp-plugin-host" }
-rustamp-tools = { path = "crates/rustamp-tools" }
+# Sin "mp3" por defecto: lo activa rustamp-app (LAME es LGPL, ver docs/LICENCIAS.md).
+rustamp-tools = { path = "crates/rustamp-tools", default-features = false }
 
 [profile.release]
 lto = "thin"

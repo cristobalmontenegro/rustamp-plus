@@ -63,7 +63,7 @@ impl EqualizerPreset {
         Self { name: name.into(), preamp_db, bands_db }
     }
 
-    /// Presets incluidos (curvas propias, en el espíritu de los de Winamp).
+    /// Presets incluidos (curvas propias de RustAMP).
     /// Bandas: 70, 180, 320, 600 Hz, 1, 3, 6, 12, 14, 16 kHz.
     pub fn builtin_presets() -> Vec<Self> {
         vec![

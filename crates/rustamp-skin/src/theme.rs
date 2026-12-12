@@ -297,6 +297,16 @@ pub fn settings_row_hit(i: usize, toggle: bool, pad: i32) -> (i32, i32, i32, i32
     }
 }
 
+/// Fila "Acerca de / licencias" al pie de Appearance (lógico).
+pub const ABOUT_Y: i32 = 216;
+pub const ABOUT_H: i32 = 24;
+pub const ABOUT_BTN_W: i32 = 150;
+pub const ABOUT_LABEL: &str = concat!("RustAMP+ ", env!("CARGO_PKG_VERSION"), " · MIT OR Apache-2.0");
+
+pub fn about_hit(pad: i32) -> (i32, i32, i32, i32) {
+    (SETTINGS_W_LOGICAL - pad - ABOUT_BTN_W, ABOUT_Y, ABOUT_BTN_W, ABOUT_H)
+}
+
 /// Ancho lógico de Settings (igual en los dos temas).
 pub const SETTINGS_W_LOGICAL: i32 = 440;
 

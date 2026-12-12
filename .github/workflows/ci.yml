@@ -40,3 +40,28 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --locked
+
+  licenses:
+    name: Licencias (cargo-deny + THIRD-PARTY al día)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: cargo-deny (licencias y orígenes)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses sources
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: THIRD-PARTY-LICENSES.txt al día
+        run: |
+          cargo fetch --locked
+          python3 scripts/third_party.py --check THIRD-PARTY-LICENSES.txt
+      - name: Sin LAME también compila (feature mp3 apagada)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libgtk-3-dev libayatana-appindicator3-dev \
+            libwayland-dev libdrm-dev libxdo-dev
+          cargo check -p rustamp-app --no-default-features --locked
+          ! cargo tree -p rustamp-app --no-default-features -e normal | grep -q mp3lame

@@ -96,3 +96,19 @@ mod tests {
         assert_eq!(u, "file:///no/existe/Canci%C3%B3n%201.mp3");
     }
 }
+
+/// Abre un archivo con la aplicación predeterminada (aquí, un .txt).
+pub fn open_file(path: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        return spawn(Command::new("notepad").arg(path));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return spawn(Command::new("open").arg("-t").arg(path));
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        spawn(Command::new("xdg-open").arg(path))
+    }
+}

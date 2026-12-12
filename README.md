@@ -82,6 +82,17 @@ Ninguna para reproducir, analizar ni convertir: todo va dentro del programa
 para convertir). Solo las descargas usan `spotdl` (opcional; `rustamp tools
 deps` indica si está) y WMA usa `ffmpeg` si ya está instalado.
 
+### Licencia
+
+RustAMP+ es **MIT OR Apache-2.0** (`LICENSE-MIT`, `LICENSE-APACHE`), como
+RustAMP, del que es fork (ver `NOTICE`). Usa bibliotecas con licencias
+permisivas, symphonia (MPL-2.0, sin modificar) y LAME para MP3 (LGPL: su
+código se publica con cada versión y se puede compilar sin él con
+`--no-default-features`). Detalle en [docs/LICENCIAS.md](docs/LICENCIAS.md);
+textos en `LICENSES/` y `THIRD-PARTY-LICENSES.txt`; dentro del programa en
+Settings → Appearance → *About & licenses* (o `rustamp --licenses`). El CI
+revisa las licencias con cargo-deny.
+
 ### Last.fm (para quien compila)
 
 Last.fm necesita una API key de la aplicación. Se registra una vez en

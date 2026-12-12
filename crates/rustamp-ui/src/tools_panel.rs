@@ -957,7 +957,7 @@ impl ToolsPanel {
                 let cur = self.options.convert_to;
                 p.caption(c, 0, y + sp(4), "Convertir a:", st.muted);
                 let mut x = sp(110);
-                for f in ConvertFormat::ALL {
+                for &f in ConvertFormat::ALL {
                     let bw = p.text_w(f.label()) + sp(26);
                     p.segment(c, x, y, bw, sp(24), f.label(), cur.format() == f);
                     hits.push(((x, y, bw, sp(24)), PanelAction::SetConvert(f.presets()[0])));

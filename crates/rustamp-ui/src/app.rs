@@ -1247,7 +1247,7 @@ impl RustampApp {
         {
             attrs = attrs.with_name("rustamp", "RustAMP");
         }
-        // Como en Winamp: solo la ventana principal aparece en la barra de
+        // Como en los reproductores clásicos: solo la ventana principal aparece en la barra de
         // tareas / Alt+Tab; los paneles (EQ, playlist, ajustes…) no.
         if kind != WinKind::Main {
             attrs = Self::secondary_window_attrs(attrs);
@@ -1361,7 +1361,7 @@ impl RustampApp {
         }
     }
 
-    /// Como en Winamp: al minimizar la ventana principal se ocultan también los
+    /// Como en los reproductores clásicos: al minimizar la ventana principal se ocultan también los
     /// paneles abiertos (EQ, playlist…) y al restaurarla vuelven a su sitio.
     /// Los paneles no tienen icono propio en la barra de tareas, así que sin
     /// esto quedarían sueltos en pantalla.
@@ -1736,7 +1736,7 @@ impl RustampApp {
         // Windowshaded main: title-bar strip of the normal render plus a row of
         // transport icons (Prev | Play/Pause | Stop | Next) underneath — never a
         // rescale, which looks broken on a skin; the user asked for a minimal
-        // "classic Winamp windowshade with controls" mode.
+        // classic "windowshade with controls" mode.
         let main_shaded = kind == WinKind::Main
             && self
                 .windows
@@ -4463,6 +4463,13 @@ impl RustampApp {
                 self.begin_slider(SliderDrag::NormalizeTarget, x, y);
             }
             SkinButton::NormalizeToggle => self.toggle_normalize_enabled(),
+            SkinButton::AboutLicenses => {
+                self.status_message = match crate::licenses::show() {
+                    Ok(p) => format!("Licenses: {}", p.display()),
+                    Err(e) => format!("Could not open the licenses: {e}"),
+                };
+                self.dirty_main = true;
+            }
             SkinButton::ScrobbleRow(i) => {
                 use rustamp_tools::scrobble::{Cmd, Service};
                 let v = &self.scrobble_view;

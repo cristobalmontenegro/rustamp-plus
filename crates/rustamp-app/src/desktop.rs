@@ -42,7 +42,7 @@ pub fn desktop_entry(exe: &Path) -> String {
          Categories=Audio;AudioVideo;Player;\n\
          MimeType=audio/mpeg;audio/flac;audio/ogg;audio/x-wav;audio/mp4;audio/aac;\n\
          StartupWMClass=rustamp\n\
-         Keywords=music;player;mp3;winamp;\n"
+         Keywords=music;player;mp3;audio;playlist;\n"
     )
 }
 

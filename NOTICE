@@ -7,29 +7,51 @@ LICENSE-MIT y LICENSE-APACHE y se conservan sin cambios.
 
 Las modificaciones de RustAMP+ (incluido el crate rustamp-tools, port a Rust
 de MusicManager) se distribuyen bajo las mismas licencias, a elección del
-usuario.
+usuario. Los iconos, temas y presets de ecualizador son propios del proyecto
+y van bajo la misma licencia. RustAMP+ no incluye nombres, logotipos, skins
+ni otros recursos de Winamp ni de otros reproductores.
 
-Fuente incluida: Silkscreen (Jason Kottke), SIL Open Font License 1.1.
-Las licencias de las bibliotecas de Rust usadas se listan en
-THIRD-PARTY-LICENSES.txt (se genera con scripts/third_party.py y va en cada
-paquete de release).
+Fuente incluida: Silkscreen, Copyright 2001 The Silkscreen Project Authors
+(diseño de Jason Kottke), SIL Open Font License 1.1 (LICENSES/OFL-1.1.txt).
 
-Formatos extra (crate rustamp-formats), todos en Rust puro, sin nada que
-instalar:
-- opus-decoder (MIT OR Apache-2.0): Opus. El adaptador para Symphonia sigue
-  la estructura de symphonia-adapter-libopus (MIT OR Apache-2.0).
-- ape-decoder (MIT OR Apache-2.0): Monkey's Audio (.ape).
-- wavicle 0.1 (MIT OR Apache-2.0): WavPack (.wv).
+El texto completo de la licencia de cada biblioteca incluida está en
+THIRD-PARTY-LICENSES.txt (lo genera scripts/third_party.py; va en cada
+paquete y se ve en Settings → Appearance → About & licenses, o con
+`rustamp --licenses`). Resumen y forma de cumplir cada licencia:
+docs/LICENCIAS.md.
+
+Formatos extra (crate rustamp-formats), en Rust, sin nada que instalar:
+- opus-decoder (MIT OR Apache-2.0): Opus; port de libopus (BSD-3-Clause,
+  Xiph.Org y otros). El adaptador para Symphonia sigue la estructura de
+  symphonia-adapter-libopus (MIT OR Apache-2.0).
+- ape-decoder (MIT OR Apache-2.0): Monkey's Audio (.ape); basado en el SDK de
+  Monkey's Audio de Matthew T. Ashland (BSD-3-Clause).
+- wavicle 0.1 (MIT OR Apache-2.0): WavPack (.wv); partes derivadas de
+  WavPack de David Bryant (BSD-3-Clause).
+- symphonia (MPL-2.0): MP3, FLAC, AAC, ALAC, Vorbis, WAV y contenedores. Se
+  usa sin modificar; su código está en https://github.com/pdeljanov/Symphonia.
 WMA no tiene decodificador libre en Rust: RustAMP+ usa ffmpeg solo si el
-usuario ya lo tiene instalado; no se distribuye.
+usuario ya lo tiene instalado; ffmpeg no se distribuye con RustAMP+.
 
-Codificadores para Tools → Convertir (van compilados dentro del programa, sin
-nada que instalar):
-- LAME, vía mp3lame-sys y mp3lame-encoder (LGPL-3.0): MP3. LAME se compila
-  desde el código fuente que trae mp3lame-sys; cualquiera puede recompilar
-  RustAMP+ con otra versión de LAME a partir de este repositorio
-  (cargo build --release), como pide la LGPL.
-- libvorbis con aoTuV/Lancer, vía vorbis_rs y aotuv_lancer_vorbis_sys
-  (BSD-3-Clause): Ogg Vorbis.
-- opus-rs (BSD-3-Clause): codificador Opus en Rust puro.
+Análisis: rusty-chromaprint (MIT), port de Chromaprint de Lukáš Lalinský
+(MIT desde la versión 1.4); ebur128 (MIT), port de libebur128 (MIT).
+
+Codificadores para Tools → Convertir (compilados dentro del programa):
+- LAME (MP3), vía mp3lame-sys y mp3lame-encoder. LAME es software libre bajo
+  la GNU Lesser General Public License (LGPL-2.0 o posterior; los crates la
+  usan como LGPL-3.0). Copyright (c) 1999-2019 Mark Taylor, Takehiro
+  Tominaga, Robert Hegemann y el resto de autores de LAME.
+  · Su código fuente exacto se publica junto a cada versión
+    (LAME-source-mp3lame-sys-*.tar.gz en GitHub Releases) y también está en
+    https://crates.io/crates/mp3lame-sys y https://lame.sourceforge.io.
+  · RustAMP+ es de código abierto: cualquiera puede recompilarlo con una
+    versión modificada de LAME (pasos en docs/LICENCIAS.md, sección LAME).
+  · Compilar sin LAME: cargo build -p rustamp-app --no-default-features.
+  · Textos: LICENSES/LGPL-2.0.txt, LICENSES/LGPL-3.0.txt, LICENSES/GPL-3.0.txt.
+- libvorbis y libogg con aoTuV/Lancer, vía vorbis_rs y aotuv_lancer_vorbis_sys
+  (BSD-3-Clause, Xiph.Org Foundation y otros): Ogg Vorbis.
+- opus-rs (BSD-3-Clause): codificador Opus en Rust.
 - ogg (BSD-3-Clause): contenedor Ogg para Opus.
+
+Linux (AppImage): incluye libxdo de xdotool (BSD-3-Clause, Jordan Sissel);
+su licencia va en usr/share/doc/libxdo3/ dentro del AppImage.
