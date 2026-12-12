@@ -47,6 +47,10 @@ macro_rules! dev_trace {
 pub enum DevCommand {
     Ping,
     Status,
+    /// Escribe texto como si se tecleara (pruebas de casillas de texto).
+    TypeText { text: String },
+    /// Pulsa una tecla con nombre: tab, enter, escape, backspace.
+    PressKey { name: String },
     LoadFile { path: PathBuf },
     LoadFiles { paths: Vec<PathBuf> },
     LoadFolder { path: PathBuf },

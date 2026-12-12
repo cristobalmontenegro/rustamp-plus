@@ -164,7 +164,7 @@ Entre comillas, las palabras del usuario.
 | 38 | "el replaygain no es lo mismo que normalize?" → "si esta bueno" (Normalize por pista o por álbum, leyendo etiquetas ReplayGain) | ✅ 0.3.0 |
 | 39 | "alguna idea que robar/copiar a otros reproductores open source? Esto desde tools... quizás conversión entre formatos, lectura de distintos formatos?" → "creo todas las ideas son buenas, siempre que el usuario tenga el control / lo que corresponda a tools dejarlo ahí..." (conversión de formatos, gapless, playlists inteligentes, scrobbling, más formatos/CUE) | ⏳ |
 | 40 | "para lyrics debería haber otra pantallita que activas/desactivas, y si claro sincronizada sería bueno!" | ✅ 0.4.0 |
-| 41 | "editor de etiquetas en tools, misma estrategia que el usuario tenga todo el control, mostrar advertencias en caso que se requiera..." | ⏳ |
+| 41 | "editor de etiquetas en tools, misma estrategia que el usuario tenga todo el control, mostrar advertencias en caso que se requiera..." | ✅ 0.4.0 (Tools → Editar etiquetas: varios archivos o uno con el filtro, avisos al reemplazar o borrar, vista previa, deshacer) |
 | 42 | "completa eso, te dejo trabajando / compila, push, commit, release / quedate trabajando hasta terminar" | ⏳ |
 | 43 | "pitch constant eso creo no sirve?" | ✅ 0.3.0 |
 | 44 | "un boton para activar desactivar bmpsync desde el reproductor principal hay que agregar, sería solo un icono" | ✅ 0.3.0 |

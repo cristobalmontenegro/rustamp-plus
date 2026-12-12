@@ -12,7 +12,8 @@ use image::RgbaImage;
 use rustamp_skin::modal::ModalStyle;
 use rustamp_skin::ui_font::{self, TextSize};
 use rustamp_tools::commands::Progress;
-use rustamp_tools::plan::{self, Journal, OrganizeMode, Plan, RunSummary, ToolKind, ToolOptions};
+use rustamp_tools::plan::{self, CoverChoice, EDITABLE_FIELDS, Journal, OrganizeMode, Plan, RunSummary, ToolKind, ToolOptions};
+use rustamp_tools::tagfields::TagField;
 use serde::{Deserialize, Serialize};
 
 use crate::track_info::{fit, fit_left, wrap};
@@ -60,6 +61,21 @@ impl SortMode {
     }
 }
 
+/// Casilla de texto con el foco (editor de etiquetas).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Filter,
+    Field(TagField),
+}
+
+/// Tecla para la casilla con foco.
+pub enum KeyIn<'a> {
+    Text(&'a str),
+    Backspace,
+    Next,
+    Escape,
+}
+
 /// Lo que se puede pulsar.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PanelAction {
@@ -86,6 +102,11 @@ pub enum PanelAction {
     Undo(String),
     NewRun,
     RefreshHistory,
+    Focus(Focus),
+    ToggleClear(TagField),
+    CoverKeep,
+    CoverRemove,
+    PickCover,
 }
 
 enum Msg {
@@ -129,6 +150,7 @@ pub struct ToolsPanel {
     hits: Vec<(Rect, PanelAction)>,
     /// Guardar preferencias en disco (desactivado en tests).
     persist: bool,
+    pub focus: Option<Focus>,
 }
 
 impl ToolsPanel {
@@ -167,6 +189,7 @@ impl ToolsPanel {
             history_dir,
             hits: Vec::new(),
             persist: true,
+            focus: None,
         }
     }
 
@@ -180,6 +203,60 @@ impl ToolsPanel {
                 let _ = std::fs::write(p, b);
             }
         }
+    }
+
+    /// Imagen elegida para la carátula (editor de etiquetas).
+    pub fn set_cover_file(&mut self, path: PathBuf) {
+        self.options.tag_edit.cover = CoverChoice::File(path);
+    }
+
+    /// Escribe en la casilla con foco. `true` si la tecla se usó.
+    pub fn key(&mut self, k: KeyIn) -> bool {
+        let Some(focus) = self.focus else { return false };
+        if self.busy() || self.stage != Stage::Choose {
+            self.focus = None;
+            return false;
+        }
+        let spec = &mut self.options.tag_edit;
+        let mut text = match focus {
+            Focus::Filter => spec.filter.clone(),
+            Focus::Field(f) => spec.value(f).to_string(),
+        };
+        match k {
+            KeyIn::Text(t) => {
+                for ch in t.chars().filter(|c| !c.is_control()) {
+                    if text.chars().count() < 200 {
+                        text.push(ch);
+                    }
+                }
+            }
+            KeyIn::Backspace => {
+                text.pop();
+            }
+            KeyIn::Escape => {
+                self.focus = None;
+                return true;
+            }
+            KeyIn::Next => {
+                let order: Vec<Focus> = std::iter::once(Focus::Filter)
+                    .chain(EDITABLE_FIELDS.iter().map(|f| Focus::Field(*f)))
+                    .collect();
+                let i = order.iter().position(|f| *f == focus).unwrap_or(0);
+                self.focus = order.get(i + 1).copied();
+                return true;
+            }
+        }
+        match focus {
+            Focus::Filter => spec.filter = text,
+            Focus::Field(f) => {
+                // Escribir un valor anula "Vaciar".
+                if spec.clears(f) && !text.is_empty() {
+                    spec.toggle_clear(f);
+                }
+                spec.set_value(f, text);
+            }
+        }
+        true
     }
 
     pub fn busy(&self) -> bool {
@@ -255,7 +332,15 @@ impl ToolsPanel {
     /// Ejecuta una acción interna. Devuelve la acción si la tiene que hacer
     /// la app (elegir carpeta, reproducir).
     pub fn handle(&mut self, action: PanelAction) -> Option<PanelAction> {
+        if !matches!(action, PanelAction::Focus(_)) {
+            self.focus = None;
+        }
         match action {
+            PanelAction::Focus(f) => self.focus = Some(f),
+            PanelAction::ToggleClear(f) => self.options.tag_edit.toggle_clear(f),
+            PanelAction::CoverKeep => self.options.tag_edit.cover = CoverChoice::Keep,
+            PanelAction::CoverRemove => self.options.tag_edit.cover = CoverChoice::Remove,
+            PanelAction::PickCover => return Some(action),
             PanelAction::Select(sel) => {
                 if self.busy() {
                     return None;
@@ -689,10 +774,84 @@ impl ToolsPanel {
                 y = p.toggle_row(c, y, "Consultar AcoustID (internet, más preciso)", self.options.dedupe_online, PanelAction::ToggleDedupeOnline, hits);
                 y = p.toggle_row(c, y, "Apartar archivos ilegibles a danados/", self.options.dedupe_damaged, PanelAction::ToggleDedupeDamaged, hits);
             }
+            ToolKind::EditTags => {
+                y = self.paint_tag_form(c, p, y, hits);
+            }
         }
         y += sp(8);
         p.caption(c, 0, y, "Pulsa \"Simular\": verás la lista exacta de cambios antes de que se toque nada.", st.muted);
         y + line + sp(10)
+    }
+
+    /// Formulario del editor de etiquetas: filtro, campos, carátula.
+    fn paint_tag_form(&self, c: &mut RgbaImage, p: &Painter, mut y: u32, hits: &mut Vec<(Rect, PanelAction)>) -> u32 {
+        let sp = |v: u32| p.sp(v);
+        let w = c.width();
+        let st = p.style;
+        let spec = &self.options.tag_edit;
+        let label_w = sp(150);
+        let clear_w = p.text_w("Vaciar") + sp(20);
+        let input_w = w.saturating_sub(label_w + clear_w + sp(20));
+        let ih = sp(22);
+        let input = |c: &mut RgbaImage, x: u32, y: u32, w: u32, text: &str, placeholder: &str, focused: bool| {
+            st.paint_input(c, x, y, w, ih);
+            if focused {
+                let b = sp(1).max(1);
+                ModalStyle::fill(c, x, y + ih - b * 2, w, b * 2, st.accent);
+            }
+            let shown = if focused { format!("{text}|") } else { text.to_string() };
+            if shown.is_empty() {
+                p.caption(c, x + sp(8), y + sp(4), placeholder, st.muted);
+            } else {
+                p.caption(c, x + sp(8), y + sp(4), &fit_left(p.face, &shown, p.cap_px(), w.saturating_sub(sp(16))), st.text);
+            }
+        };
+        p.caption(c, 0, y + sp(4), "Solo archivos que contengan:", st.muted);
+        let fw = w.saturating_sub(label_w + sp(10));
+        input(c, label_w, y, fw, &spec.filter, "(todos los de la carpeta)", self.focus == Some(Focus::Filter));
+        hits.push(((label_w, y, fw, ih), PanelAction::Focus(Focus::Filter)));
+        y += ih + sp(10);
+        p.caption(c, 0, y, "Valores nuevos (vacío = no se toca):", st.accent);
+        y += p.line();
+        for f in EDITABLE_FIELDS {
+            p.caption(c, 0, y + sp(4), f.label(), st.text);
+            let clearing = spec.clears(f);
+            let placeholder = if clearing { "se vaciará en todos" } else { "" };
+            input(c, label_w, y, input_w, spec.value(f), placeholder, self.focus == Some(Focus::Field(f)));
+            hits.push(((label_w, y, input_w, ih), PanelAction::Focus(Focus::Field(f))));
+            let bx = label_w + input_w + sp(8);
+            p.segment(c, bx, y, clear_w, ih, "Vaciar", clearing);
+            hits.push(((bx, y, clear_w, ih), PanelAction::ToggleClear(f)));
+            if let Some(v) = spec.target(f).flatten() {
+                if let Err(e) = f.validate(&v) {
+                    y += ih + sp(2);
+                    p.caption(c, label_w, y, &format!("⚠ {e}"), st.danger);
+                }
+            }
+            y += ih + sp(5);
+        }
+        y += sp(6);
+        p.caption(c, 0, y + sp(4), "Carátula:", st.text);
+        let mut x = label_w;
+        let opts: [(&str, PanelAction, bool); 3] = [
+            ("No cambiar", PanelAction::CoverKeep, spec.cover == CoverChoice::Keep),
+            ("Quitar", PanelAction::CoverRemove, spec.cover == CoverChoice::Remove),
+            ("Elegir imagen…", PanelAction::PickCover, matches!(spec.cover, CoverChoice::File(_))),
+        ];
+        for (label, a, on) in opts {
+            let bw = p.text_w(label) + sp(18);
+            p.segment(c, x, y, bw, ih, label, on);
+            hits.push(((x, y, bw, ih), a));
+            x += bw + sp(2);
+        }
+        y += ih + sp(4);
+        if let CoverChoice::File(path) = &spec.cover {
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            p.caption(c, label_w, y, &fit(p.face, &format!("Imagen: {name}"), p.cap_px(), w - label_w - sp(10)), st.muted);
+            y += p.line();
+        }
+        p.caption(c, 0, y, "Clic en una casilla para escribir · Tab pasa a la siguiente · Esc termina.", st.muted);
+        y + p.line()
     }
 
     fn paint_working(&self, c: &mut RgbaImage, p: &Painter, title: &str) -> u32 {
@@ -774,7 +933,9 @@ impl ToolsPanel {
             let after_w = w.saturating_sub(after_x + sp(10));
             p.caption(c, col_verb, y, "Acción", st.muted);
             p.caption(c, col_before, y, "Antes", st.muted);
-            p.caption(c, after_x, y, "Después", st.muted);
+            if plan.tool != ToolKind::EditTags {
+                p.caption(c, after_x, y, "Después", st.muted);
+            }
             y += line;
             for (i, ch) in plan.changes.iter().enumerate() {
                 if self.only_warnings && ch.warning.is_none() {
@@ -785,9 +946,20 @@ impl ToolsPanel {
                 let color = if ch.selected { st.text } else { st.muted };
                 p.caption(c, col_verb, y + sp(1), ch.action.verb(), color);
                 p.caption(c, col_before, y + sp(1), &fit_left(p.face, &ch.before, p.cap_px(), before_w), color);
-                p.caption(c, arrow_x, y + sp(1), "→", st.muted);
-                p.caption(c, after_x, y + sp(1), &fit(p.face, &ch.after, p.cap_px(), after_w), if ch.selected { st.accent } else { st.muted });
-                y += line;
+                let after_color = if ch.selected { st.accent } else { st.muted };
+                if plan.tool == ToolKind::EditTags {
+                    // Un campo por línea: "Álbum: viejo → nuevo".
+                    y += line;
+                    for part in ch.after.split(" · ") {
+                        p.caption(c, col_before + sp(12), y - sp(2), &fit(p.face, part, p.cap_px(), w - col_before - sp(22)), after_color);
+                        y += line - sp(4);
+                    }
+                    y += sp(2);
+                } else {
+                    p.caption(c, arrow_x, y + sp(1), "→", st.muted);
+                    p.caption(c, after_x, y + sp(1), &fit(p.face, &ch.after, p.cap_px(), after_w), after_color);
+                    y += line;
+                }
                 if let Some(wn) = &ch.warning {
                     p.caption(c, col_before, y - sp(3), &fit(p.face, &format!("⚠ {wn}"), p.cap_px(), w - col_before - sp(10)), st.danger);
                     y += line - sp(2);
@@ -1141,5 +1313,27 @@ mod tests {
         p.handle(PanelAction::Select(Sel::Tool(ToolKind::Organize)));
         assert_eq!(p.stage, Stage::Choose);
         assert_eq!(p.handle(PanelAction::ChooseFolder), Some(PanelAction::ChooseFolder));
+    }
+
+    #[test]
+    fn tag_form_typing_tab_and_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = ToolsPanel::new(dir.path().to_path_buf());
+        p.persist = false;
+        p.handle(PanelAction::Select(Sel::Tool(ToolKind::EditTags)));
+        assert!(!p.key(KeyIn::Text("x")), "sin foco no escribe");
+        p.handle(PanelAction::Focus(Focus::Field(TagField::Artist)));
+        p.key(KeyIn::Text("Queeh"));
+        p.key(KeyIn::Backspace);
+        p.key(KeyIn::Text("n"));
+        assert_eq!(p.options.tag_edit.value(TagField::Artist), "Queen");
+        p.key(KeyIn::Next);
+        assert_eq!(p.focus, Some(Focus::Field(TagField::Album)));
+        p.handle(PanelAction::ToggleClear(TagField::Genre));
+        assert_eq!(p.focus, None, "un clic fuera quita el foco");
+        assert_eq!(p.options.tag_edit.target(TagField::Genre), Some(None));
+        p.handle(PanelAction::Focus(Focus::Field(TagField::Genre)));
+        p.key(KeyIn::Text("Rock"));
+        assert_eq!(p.options.tag_edit.target(TagField::Genre), Some(Some("Rock".into())), "escribir anula Vaciar");
     }
 }

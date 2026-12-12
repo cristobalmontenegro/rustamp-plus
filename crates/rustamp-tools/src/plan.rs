@@ -33,15 +33,17 @@ pub enum ToolKind {
     Consolidate,
     Complete,
     Dedupe,
+    EditTags,
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 5] = [
+    pub const ALL: [ToolKind; 6] = [
         ToolKind::Rename,
         ToolKind::Organize,
         ToolKind::Consolidate,
         ToolKind::Complete,
         ToolKind::Dedupe,
+        ToolKind::EditTags,
     ];
 
     pub fn label(self) -> &'static str {
@@ -51,6 +53,7 @@ impl ToolKind {
             ToolKind::Consolidate => "Juntar en una carpeta",
             ToolKind::Complete => "Completar etiquetas",
             ToolKind::Dedupe => "Buscar duplicados",
+            ToolKind::EditTags => "Editar etiquetas",
         }
     }
 
@@ -62,6 +65,7 @@ impl ToolKind {
             ToolKind::Consolidate => "Saca los archivos de las subcarpetas y los deja todos en la carpeta elegida.",
             ToolKind::Complete => "Rellena año, álbum, pista, género, BPM y carátula que falten (MusicBrainz).",
             ToolKind::Dedupe => "Encuentra canciones repetidas y aparta las copias que sobran a una carpeta.",
+            ToolKind::EditTags => "Cambia a mano artista, álbum, género, año… de uno o varios archivos a la vez.",
         }
     }
 
@@ -97,6 +101,13 @@ impl ToolKind {
                 "Hace: en cada grupo propone quedarse con la de mejor calidad; tú eliges cuál.",
                 "Hace: las demás se MUEVEN a la subcarpeta  duplicados/  (no se borran).",
                 "NO hace: nunca borra archivos. Los ilegibles se apartan a  danados/  si lo marcas.",
+            ],
+            ToolKind::EditTags => &[
+                "Hace: escribe en TODOS los archivos elegidos los valores que pongas abajo.",
+                "Para un solo archivo, escribe parte de su nombre en \"Solo archivos que contengan\".",
+                "Campo vacío = no se toca. \"Vaciar\" = borra ese campo. Avisa si reemplaza datos.",
+                "Después de aplicar, \"Deshacer\" devuelve los valores anteriores (también desde Historial).",
+                "NO hace: no renombra ni mueve archivos ni cambia el audio.",
             ],
         }
     }
@@ -152,6 +163,76 @@ pub struct ToolOptions {
     pub dedupe_online: bool,
     /// Dedupe: apartar archivos ilegibles a `danados/`.
     pub dedupe_damaged: bool,
+    /// Editar etiquetas: lo que el usuario escribió (no se guarda entre sesiones).
+    #[serde(skip)]
+    pub tag_edit: TagEditSpec,
+}
+
+/// Campos que ofrece el editor de etiquetas.
+pub const EDITABLE_FIELDS: [TagField; 9] = [
+    TagField::Title,
+    TagField::Artist,
+    TagField::Album,
+    TagField::AlbumArtist,
+    TagField::Genre,
+    TagField::Year,
+    TagField::Track,
+    TagField::Composer,
+    TagField::Comment,
+];
+
+/// Qué hacer con la carátula al editar etiquetas.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum CoverChoice {
+    #[default]
+    Keep,
+    Remove,
+    File(PathBuf),
+}
+
+/// Lo que se quiere cambiar con "Editar etiquetas".
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TagEditSpec {
+    /// Solo archivos cuyo nombre contenga este texto (sin distinguir mayúsculas).
+    pub filter: String,
+    /// Valor nuevo por campo (vacío = no tocar).
+    pub values: Vec<(TagField, String)>,
+    /// Campos a vaciar.
+    pub clear: Vec<TagField>,
+    pub cover: CoverChoice,
+}
+
+impl TagEditSpec {
+    pub fn value(&self, f: TagField) -> &str {
+        self.values.iter().find(|(k, _)| *k == f).map(|(_, v)| v.as_str()).unwrap_or("")
+    }
+    pub fn set_value(&mut self, f: TagField, v: String) {
+        self.values.retain(|(k, _)| *k != f);
+        if !v.is_empty() {
+            self.values.push((f, v));
+        }
+    }
+    pub fn clears(&self, f: TagField) -> bool {
+        self.clear.contains(&f)
+    }
+    pub fn toggle_clear(&mut self, f: TagField) {
+        if self.clears(f) {
+            self.clear.retain(|k| *k != f);
+        } else {
+            self.clear.push(f);
+        }
+    }
+    /// Lo pedido para cada campo: `Some(Some(v))` poner, `Some(None)` vaciar.
+    pub fn target(&self, f: TagField) -> Option<Option<String>> {
+        if self.clears(f) {
+            return Some(None);
+        }
+        let v = self.value(f).trim();
+        (!v.is_empty()).then(|| Some(v.to_string()))
+    }
+    pub fn is_empty(&self) -> bool {
+        EDITABLE_FIELDS.iter().all(|f| self.target(*f).is_none()) && self.cover == CoverChoice::Keep
+    }
 }
 
 impl Default for ToolOptions {
@@ -162,6 +243,7 @@ impl Default for ToolOptions {
             remove_empty_dirs: false,
             dedupe_online: false,
             dedupe_damaged: false,
+            tag_edit: TagEditSpec::default(),
         }
     }
 }
@@ -365,6 +447,7 @@ pub fn plan(tool: ToolKind, root: &Path, options: &ToolOptions, progress: &Progr
         ToolKind::Consolidate => plan_consolidate(&mut plan, &files)?,
         ToolKind::Complete => plan_complete(&mut plan, &files, progress)?,
         ToolKind::Dedupe => plan_dedupe(&mut plan, &files, progress)?,
+        ToolKind::EditTags => plan_edit_tags(&mut plan, &files, progress)?,
     }
     Ok(plan)
 }
@@ -624,6 +707,121 @@ fn plan_complete(plan: &mut Plan, files: &[PathBuf], progress: &Progress) -> Res
                 });
             }
             Err(e) => plan.skipped.push((r, format!("{e:#}"))),
+        }
+    }
+    Ok(())
+}
+
+fn plan_edit_tags(plan: &mut Plan, files: &[PathBuf], progress: &Progress) -> Result<()> {
+    let spec = plan.options.tag_edit.clone();
+    if spec.is_empty() {
+        bail!("No indicaste ningún cambio: escribe un valor, marca \"Vaciar\" o elige qué hacer con la carátula.");
+    }
+    for f in EDITABLE_FIELDS {
+        if let Some(Some(v)) = spec.target(f) {
+            f.validate(&v).map_err(|e| anyhow::anyhow!("{}: {e}", f.label()))?;
+        }
+    }
+    let cover_bytes = match &spec.cover {
+        CoverChoice::File(p) => {
+            let bytes = fs::read(p).with_context(|| format!("no se pudo leer la imagen {}", p.display()))?;
+            let fmt = image::guess_format(&bytes).ok();
+            if !matches!(fmt, Some(image::ImageFormat::Jpeg) | Some(image::ImageFormat::Png)) {
+                bail!("La carátula debe ser una imagen JPG o PNG: {}", p.display());
+            }
+            Some(bytes)
+        }
+        _ => None,
+    };
+    let filter = spec.filter.trim().to_lowercase();
+    let chosen: Vec<&PathBuf> = files
+        .iter()
+        .filter(|p| {
+            filter.is_empty()
+                || p.file_name().map(|n| n.to_string_lossy().to_lowercase().contains(&filter)).unwrap_or(false)
+        })
+        .collect();
+    plan.scanned = chosen.len();
+    if chosen.is_empty() {
+        bail!("Ningún archivo de audio de la carpeta coincide con el filtro \"{}\".", spec.filter.trim());
+    }
+    progress.stage("Leyendo etiquetas (no se modifica nada)", chosen.len());
+    for path in chosen {
+        progress.check()?;
+        progress.inc();
+        let r = rel(&plan.root, path);
+        let current = match tagfields::read_all(path) {
+            Ok(c) => c,
+            Err(e) => {
+                plan.skipped.push((r, format!("{e:#}")));
+                continue;
+            }
+        };
+        let cur = |f: TagField| current.iter().find(|(k, _)| *k == f).and_then(|(_, v)| v.clone());
+        let mut fields = Vec::new();
+        let mut parts = Vec::new();
+        let mut warns = Vec::new();
+        for f in EDITABLE_FIELDS {
+            let Some(target) = spec.target(f) else { continue };
+            let now = cur(f);
+            if now == target {
+                continue;
+            }
+            parts.push(format!(
+                "{}: {} → {}",
+                f.label(),
+                now.as_deref().unwrap_or("(vacío)"),
+                target.as_deref().unwrap_or("(vacío)")
+            ));
+            match (&now, &target) {
+                (Some(_), Some(_)) => warns.push(format!("reemplaza {}", f.label())),
+                (Some(_), None) => warns.push(format!("borra {}", f.label())),
+                _ => {}
+            }
+            fields.push((f, target));
+        }
+        let has_cover = tagfields::read_cover(path).is_some();
+        let cover = match (&spec.cover, &cover_bytes) {
+            (CoverChoice::Remove, _) if has_cover => {
+                parts.push("Carátula: quitar".into());
+                warns.push("quita la carátula".into());
+                CoverEdit::Remove
+            }
+            (CoverChoice::File(_), Some(b)) => {
+                parts.push(if has_cover { "Carátula: reemplazar".into() } else { "Carátula: nueva".to_string() });
+                if has_cover {
+                    warns.push("reemplaza la carátula".into());
+                }
+                CoverEdit::Set(b.clone())
+            }
+            _ => CoverEdit::Keep,
+        };
+        if fields.is_empty() && cover == CoverEdit::Keep {
+            plan.skipped.push((r, "ya tiene esos valores".into()));
+            continue;
+        }
+        plan.changes.push(Change {
+            before: r,
+            after: parts.join(" · "),
+            action: Action::Retag { path: path.clone(), fields, cover },
+            warning: (!warns.is_empty()).then(|| warns.join(", ")),
+            selected: true,
+            group: None,
+        });
+    }
+    // Poner el mismo título a varios archivos casi nunca es lo que se quiere.
+    let titled = plan
+        .changes
+        .iter()
+        .filter(|c| matches!(&c.action, Action::Retag { fields, .. } if fields.iter().any(|(f, v)| *f == TagField::Title && v.is_some())))
+        .count();
+    if titled > 1 {
+        for c in &mut plan.changes {
+            let w = format!("el mismo Título en {titled} archivos");
+            c.warning = Some(match c.warning.take() {
+                Some(old) => format!("{w}; {old}"),
+                None => w,
+            });
         }
     }
     Ok(())
@@ -1104,6 +1302,51 @@ mod tests {
             .collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn edit_tags_filter_warnings_apply_and_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = dir.path().join("lib");
+        let hist = dir.path().join("hist");
+        fs::create_dir_all(&lib).unwrap();
+        tone(&lib.join("Adele - Hello.wav"), "Adele", "Hello", Some("25"));
+        tone(&lib.join("Queen - One Vision.wav"), "Queen", "One Vision", None);
+        let progress = Progress::default();
+        let mut opts = ToolOptions::default();
+        // Sin cambios pedidos: error claro, nada se planifica.
+        assert!(plan(ToolKind::EditTags, &lib, &opts, &progress).is_err());
+        // Año inválido: se rechaza antes de tocar nada.
+        opts.tag_edit.set_value(TagField::Year, "85".into());
+        assert!(plan(ToolKind::EditTags, &lib, &opts, &progress).is_err());
+        opts.tag_edit.set_value(TagField::Year, "1985".into());
+        opts.tag_edit.set_value(TagField::Album, "Greatest".into());
+        opts.tag_edit.filter = "adele".into();
+        let p = plan(ToolKind::EditTags, &lib, &opts, &progress).unwrap();
+        assert_eq!(p.changes.len(), 1, "el filtro deja solo a Adele");
+        assert!(p.changes[0].warning.as_deref().unwrap().contains("Álbum"), "avisa que reemplaza el álbum");
+        assert!(p.changes[0].after.contains("Álbum: 25 → Greatest"));
+        let s = apply(&p, &hist, &progress, &mut |_| {}).unwrap();
+        assert_eq!(s.done, 1);
+        let now = tagfields::read_all(&lib.join("Adele - Hello.wav")).unwrap();
+        assert!(now.contains(&(TagField::Album, Some("Greatest".into()))));
+        assert!(now.contains(&(TagField::Year, Some("1985".into()))));
+        // Queen no se tocó.
+        let q = tagfields::read_all(&lib.join("Queen - One Vision.wav")).unwrap();
+        assert!(q.contains(&(TagField::Album, None)));
+        // Repetir: ya tiene esos valores → omitido, sin cambios.
+        let again = plan(ToolKind::EditTags, &lib, &opts, &progress).unwrap();
+        assert!(again.changes.is_empty());
+        // Deshacer devuelve el álbum original.
+        undo(&hist, &s.journal_id.unwrap(), &progress, &mut |_| {}).unwrap();
+        let back = tagfields::read_all(&lib.join("Adele - Hello.wav")).unwrap();
+        assert!(back.contains(&(TagField::Album, Some("25".into()))));
+        assert!(back.contains(&(TagField::Year, None)));
+        // El mismo título a varios archivos se avisa.
+        let mut t = ToolOptions::default();
+        t.tag_edit.set_value(TagField::Title, "X".into());
+        let p = plan(ToolKind::EditTags, &lib, &t, &progress).unwrap();
+        assert!(p.changes.iter().all(|c| c.warning.as_deref().unwrap().contains("mismo Título")));
     }
 
     #[test]

@@ -5,6 +5,8 @@ use std::thread;
 pub enum DialogRequest {
     PickFiles(Sender<Option<Vec<PathBuf>>>),
     PickFolder(Sender<Option<PathBuf>>),
+    /// Imagen JPG/PNG (carátula para el editor de etiquetas).
+    PickImage(Sender<Option<PathBuf>>),
     /// Read clipboard text off the UI thread (OLE clipboard can hang the UI).
     GetClipboard(Sender<Option<String>>),
 }
@@ -35,6 +37,12 @@ impl DialogService {
         resp
     }
 
+    pub fn request_image_channel(&self) -> Receiver<Option<PathBuf>> {
+        let (reply, resp) = mpsc::channel();
+        let _ = self.tx.send(DialogRequest::PickImage(reply));
+        resp
+    }
+
     pub fn request_clipboard_channel(&self) -> Receiver<Option<String>> {
         let (reply, resp) = mpsc::channel();
         let _ = self.tx.send(DialogRequest::GetClipboard(reply));
@@ -53,6 +61,12 @@ fn dialog_thread(rx: Receiver<DialogRequest>) {
                     )
                     .pick_files();
                 let _ = reply.send(paths);
+            }
+            DialogRequest::PickImage(reply) => {
+                let file = rfd::FileDialog::new()
+                    .add_filter("Imagen", &["jpg", "jpeg", "png"])
+                    .pick_file();
+                let _ = reply.send(file);
             }
             DialogRequest::PickFolder(reply) => {
                 let folder = rfd::FileDialog::new().pick_folder();

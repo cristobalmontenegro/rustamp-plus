@@ -470,6 +470,7 @@ pub struct RustampApp {
     download_rx: Option<Receiver<Result<(Vec<PathBuf>, usize), String>>>,
     /// Carpeta elegida para las acciones de biblioteca.
     pending_tools_folder_rx: Option<Receiver<Option<PathBuf>>>,
+    pending_cover_image_rx: Option<Receiver<Option<PathBuf>>>,
 }
 
 struct WindowDrag {
@@ -630,6 +631,7 @@ impl RustampApp {
             tools_result_rx: None,
             download_rx: None,
             pending_tools_folder_rx: None,
+            pending_cover_image_rx: None,
         };
         app.apply_session(SessionState::load());
         app
@@ -943,6 +945,7 @@ impl RustampApp {
             || self.tools_panel.busy()
             || self.batch_analysis_rx.is_some()
             || self.pending_tools_folder_rx.is_some()
+            || self.pending_cover_image_rx.is_some()
             || self.pending_dev.is_some()
             || self.dev_rx.is_some()
     }
@@ -3602,6 +3605,28 @@ impl RustampApp {
         dev_trace!(target: "rustamp_ui", ?cmd, "execute dev command");
         match cmd {
             DevCommand::Ping => DevResponse::ok("pong"),
+            DevCommand::TypeText { text } => {
+                for ch in text.chars() {
+                    let key = if ch == ' ' { Key::Named(NamedKey::Space) } else { Key::Character(ch.to_string().into()) };
+                    if !self.handle_tools_text_key(&key, ElementState::Pressed) {
+                        return DevResponse::err("no text box has focus");
+                    }
+                }
+                DevResponse::ok("typed")
+            }
+            DevCommand::PressKey { name } => {
+                let key = match name.as_str() {
+                    "tab" => Key::Named(NamedKey::Tab),
+                    "enter" => Key::Named(NamedKey::Enter),
+                    "escape" => Key::Named(NamedKey::Escape),
+                    "backspace" => Key::Named(NamedKey::Backspace),
+                    other => return DevResponse::err(format!("unknown key {other}")),
+                };
+                if !self.handle_tools_text_key(&key, ElementState::Pressed) {
+                    return DevResponse::err("no text box has focus");
+                }
+                DevResponse::ok("pressed")
+            }
             DevCommand::PresetClick { x, y } => {
                 if self.preset_popup.is_none() {
                     return DevResponse::err("preset menu not open");
@@ -4774,7 +4799,33 @@ impl RustampApp {
         }
     }
 
+    /// Teclas para la casilla con foco del editor de etiquetas (Tools).
+    fn handle_tools_text_key(&mut self, key: &Key, key_state: ElementState) -> bool {
+        use crate::tools_panel::KeyIn;
+        if self.tools_panel.focus.is_none() || !self.windows.iter().any(|(_, ws)| ws.kind == WinKind::Tools && ws.visible) {
+            return false;
+        }
+        if key_state != ElementState::Pressed {
+            return true;
+        }
+        let ctrl = self.modifiers.control_key() || self.modifiers.alt_key();
+        let k = match key {
+            Key::Named(NamedKey::Backspace) => KeyIn::Backspace,
+            Key::Named(NamedKey::Tab) | Key::Named(NamedKey::Enter) => KeyIn::Next,
+            Key::Named(NamedKey::Escape) => KeyIn::Escape,
+            Key::Named(NamedKey::Space) => KeyIn::Text(" "),
+            Key::Character(c) if !ctrl => KeyIn::Text(c.as_str()),
+            _ => return true,
+        };
+        self.tools_panel.key(k);
+        self.dirty_tools = true;
+        true
+    }
+
     fn handle_key(&mut self, event_loop: &ActiveEventLoop, key: Key, key_state: ElementState) {
+        if self.handle_tools_text_key(&key, key_state) {
+            return;
+        }
         // URL modal captures keyboard (paste / type / enter / esc).
         if self.handle_rename_key(&key, key_state) {
             return;
@@ -5454,6 +5505,17 @@ impl RustampApp {
         self.dirty_tools = true;
     }
 
+    /// Recoge la imagen elegida como carátula en el editor de etiquetas.
+    fn poll_cover_image(&mut self) {
+        let Some(rx) = &self.pending_cover_image_rx else { return };
+        let Ok(file) = rx.try_recv() else { return };
+        self.pending_cover_image_rx = None;
+        if let Some(file) = file {
+            self.tools_panel.set_cover_file(file);
+            self.dirty_tools = true;
+        }
+    }
+
     /// Recoge la carpeta elegida para las acciones de biblioteca.
     fn poll_tools_folder(&mut self) {
         let Some(rx) = &self.pending_tools_folder_rx else {
@@ -5605,6 +5667,7 @@ impl RustampApp {
         self.poll_tools_result();
         self.poll_spotdl_download();
         self.poll_tools_folder();
+        self.poll_cover_image();
         self.poll_batch_analysis();
         // Coalesce: many PositionMs/Spectrum may be queued; keep only latest.
         let mut latest_spectrum: Option<Vec<f32>> = None;
@@ -6985,6 +7048,10 @@ impl RustampApp {
     fn tools_panel_click(&mut self, x: i32, y: i32) -> bool {
         use crate::tools_panel::PanelAction;
         let Some(action) = self.tools_panel.hit(x, y) else {
+            if self.tools_panel.focus.take().is_some() {
+                self.dirty_tools = true;
+                return true;
+            }
             return false;
         };
         match self.tools_panel.handle(action) {
@@ -6995,6 +7062,11 @@ impl RustampApp {
             }
             Some(PanelAction::Play(path)) => {
                 self.play_path_now(&path);
+            }
+            Some(PanelAction::PickCover) => {
+                if self.pending_cover_image_rx.is_none() {
+                    self.pending_cover_image_rx = Some(self.dialog.request_image_channel());
+                }
             }
             _ => {}
         }
