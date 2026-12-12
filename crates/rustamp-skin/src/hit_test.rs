@@ -50,6 +50,8 @@ pub enum SkinButton {
     ToggleAnalysis,
     /// Toggle reverse playback window.
     ToggleReverse,
+    /// Mostrar/ocultar la ventana de letras.
+    ToggleLyrics,
     /// Playback speed preset (percent: 50..=400).
     SetSpeed(u16),
     /// Analyze the current track (BPM + LUFS).
@@ -403,6 +405,7 @@ pub fn hit_test_window(
         WindowKind::Tools => SkinButton::None,
         WindowKind::Speed => SkinButton::None,
         WindowKind::Analysis => SkinButton::None,
+        WindowKind::Lyrics => SkinButton::None,
         WindowKind::Reverse => SkinButton::None,
     }
 }
@@ -417,4 +420,5 @@ pub enum WindowKind {
     Speed,
     Analysis,
     Reverse,
+    Lyrics,
 }

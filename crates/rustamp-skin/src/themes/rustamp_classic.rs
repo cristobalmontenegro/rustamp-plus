@@ -142,6 +142,8 @@ mod layout {
     pub const TOOL_GAP: u32 = 6;
     /// Botón BPM Sync (metrónomo) tras Normalize.
     pub const BPM_BTN_X: i32 = 140;
+    /// Info (ⓘ) y Letras comparten el hueco del primer botón de la fila.
+    pub const INFO_BTN_W: i32 = 28;
     pub const BPM_BTN_W: i32 = 22;
     pub const TOOL_X0: u32 = 8;
     /// Velocidad en la fila de herramientas: [-] 1.00x [+] PITCH.
@@ -595,9 +597,16 @@ impl RustampClassicTheme {
         r.push(HitRegion {
             x: analysis_x,
             y: tool_y,
-            w: tool_w,
+            w: sx(layout::INFO_BTN_W, s),
             h: tool_h,
             button: SkinButton::ToggleAnalysis,
+        });
+        r.push(HitRegion {
+            x: analysis_x + sx(layout::INFO_BTN_W + 4, s),
+            y: tool_y,
+            w: sx(layout::INFO_BTN_W, s),
+            h: tool_h,
+            button: SkinButton::ToggleLyrics,
         });
         r.push(HitRegion {
             x: analysis_x + tool_w + gap,
@@ -849,7 +858,7 @@ impl RustampClassicTheme {
                 }
             }
             // Info de pista: el contenido lo pinta y lo maneja la app.
-            WindowKind::Analysis => {}
+            WindowKind::Analysis | WindowKind::Lyrics => {}
             WindowKind::Reverse => {
                 r.push(HitRegion {
                     x: pad,
@@ -1044,7 +1053,7 @@ impl Theme for RustampClassicTheme {
             WindowKind::Playlist => (su(PL_W, s), su(PL_H, s)),
             WindowKind::Eq => (su(EQ_W, s), su(EQ_H, s)),
             WindowKind::Settings => (su(SETTINGS_W, s), su(SETTINGS_H, s)),
-            WindowKind::Analysis => (su(TOOLS_W, s), su(INFO_H, s)),
+            WindowKind::Analysis | WindowKind::Lyrics => (su(TOOLS_W, s), su(INFO_H, s)),
             WindowKind::Tools => (su(TOOLS_PANEL_W, s), su(TOOLS_PANEL_H, s)),
             WindowKind::Speed | WindowKind::Reverse => (su(TOOLS_W, s), su(TOOLS_H, s)),
         }
@@ -1273,17 +1282,29 @@ impl Theme for RustampClassicTheme {
         for (index, (label, active)) in tool_items.iter().enumerate() {
             let x = x0 + index as u32 * (tool_w + gap);
             if index == 0 {
-                // Info de pista: icono ⓘ en vez de texto.
+                // Info de pista (ⓘ) y Letras, dos iconos en el hueco.
+                let iw = su(layout::INFO_BTN_W as u32, s);
                 Self::icon_btn(
                     &mut self.resources.icons,
                     &mut img,
                     x,
                     tool_y,
-                    tool_w,
+                    iw,
                     tool_h,
                     IconId::Info,
                     false,
                     *active,
+                );
+                Self::icon_btn(
+                    &mut self.resources.icons,
+                    &mut img,
+                    x + iw + su(4, s),
+                    tool_y,
+                    iw,
+                    tool_h,
+                    IconId::Lyrics,
+                    false,
+                    ctx.lyrics_open,
                 );
                 continue;
             }
@@ -1827,6 +1848,7 @@ impl Theme for RustampClassicTheme {
         let title = match kind {
             WindowKind::Speed => "Playback Speed",
             WindowKind::Analysis => "Track Info",
+            WindowKind::Lyrics => "Lyrics",
             WindowKind::Reverse => "Reverse Playback",
             _ => "Tools",
         };
@@ -1898,7 +1920,7 @@ impl Theme for RustampClassicTheme {
                 draw_buttons(&mut img, row_y, &items);
                 draw_row(&mut img, row_y + btn_h + su(6, s), "Rate", &format!("{:.2}x", ctx.playback_rate));
             }
-            WindowKind::Analysis => {}
+            WindowKind::Analysis | WindowKind::Lyrics => {}
             WindowKind::Reverse => {
                 draw_buttons(&mut img, row_y, &[("Reverse ON/OFF", ctx.reverse_enabled)]);
                 draw_row(
@@ -2180,7 +2202,7 @@ impl Theme for RustampClassicTheme {
             WindowKind::Eq => Self::eq_hits(scale),
             WindowKind::Settings => Self::settings_hits(self.settings_tab.get(), scale),
             WindowKind::Tools => Self::tools_window_hits(scale),
-            WindowKind::Speed | WindowKind::Analysis | WindowKind::Reverse => {
+            WindowKind::Speed | WindowKind::Analysis | WindowKind::Reverse | WindowKind::Lyrics => {
                 Self::tool_hits(kind, scale)
             }
         };

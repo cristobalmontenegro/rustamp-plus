@@ -89,10 +89,12 @@ enum WinKind {
     Speed,
     Analysis,
     Reverse,
+    Lyrics,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum SliderDrag {
+    LyricsOffset,
     Transpose,
     Volume,
     Balance,
@@ -309,6 +311,20 @@ pub struct RustampApp {
     dirty_speed: bool,
     dirty_analysis: bool,
     dirty_normalize: bool,
+    dirty_lyrics: bool,
+    /// Letras de la pista actual: (ruta, resultado). None = sin cargar.
+    lyrics: Option<(PathBuf, Option<rustamp_tools::lyrics::Lyrics>)>,
+    lyrics_rx: Option<std::sync::mpsc::Receiver<(PathBuf, Result<Option<rustamp_tools::lyrics::Lyrics>, String>)>>,
+    lyrics_error: Option<String>,
+    lyrics_online: bool,
+    lyrics_offsets: std::collections::BTreeMap<String, i64>,
+    lyrics_scroll: u32,
+    lyrics_content_h: u32,
+    lyrics_view_h: u32,
+    lyrics_confirm_save: bool,
+    lyrics_actions: Vec<(crate::lyrics_view::Rect, crate::lyrics_view::LyricsAction)>,
+    lyrics_slider: crate::lyrics_view::Rect,
+    lyrics_line: Option<usize>,
     dirty_bpm_sync: bool,
     dirty_reverse: bool,
     dirty_mix: bool,
@@ -512,6 +528,19 @@ impl RustampApp {
             dirty_speed: true,
             dirty_analysis: true,
             dirty_normalize: true,
+            dirty_lyrics: true,
+            lyrics: None,
+            lyrics_rx: None,
+            lyrics_error: None,
+            lyrics_online: false,
+            lyrics_offsets: std::collections::BTreeMap::new(),
+            lyrics_scroll: 0,
+            lyrics_content_h: 0,
+            lyrics_view_h: 0,
+            lyrics_confirm_save: false,
+            lyrics_actions: Vec::new(),
+            lyrics_slider: (0, 0, 0, 0),
+            lyrics_line: None,
             dirty_bpm_sync: true,
             dirty_reverse: true,
             minimized_panels: None,
@@ -616,10 +645,11 @@ impl RustampApp {
             WinKind::Speed => "speed",
             WinKind::Analysis => "analysis",
             WinKind::Reverse => "reverse",
+            WinKind::Lyrics => "lyrics",
         }
     }
 
-    const ALL_KINDS: [WinKind; 8] = [
+    const ALL_KINDS: [WinKind; 9] = [
         WinKind::Main,
         WinKind::Playlist,
         WinKind::Eq,
@@ -628,6 +658,7 @@ impl RustampApp {
         WinKind::Speed,
         WinKind::Analysis,
         WinKind::Reverse,
+        WinKind::Lyrics,
     ];
 
     fn location_key(location: &MediaLocation) -> String {
@@ -645,6 +676,8 @@ impl RustampApp {
         self.mix_enabled = session.mix_enabled;
         self.mix_ms = session.crossfade_ms;
         self.online_enabled = session.online_info;
+        self.lyrics_online = session.lyrics_online;
+        self.lyrics_offsets = session.lyrics_offsets.clone();
         if self.mix_ms == 0 {
             self.mix_enabled = false;
         }
@@ -751,6 +784,8 @@ impl RustampApp {
             mix_enabled: self.mix_enabled,
             crossfade_ms: self.mix_ms,
             online_info: self.online_enabled,
+            lyrics_online: self.lyrics_online,
+            lyrics_offsets: self.lyrics_offsets.clone(),
             normalize_enabled: self.normalize_enabled,
             normalize_target_lufs: self.normalize_target_lufs,
             normalize_album: self.normalize_album,
@@ -955,6 +990,7 @@ impl RustampApp {
             WinKind::Speed => self.dirty_speed,
             WinKind::Analysis => self.dirty_analysis,
             WinKind::Reverse => self.dirty_reverse,
+            WinKind::Lyrics => self.dirty_lyrics,
         }
     }
 
@@ -992,6 +1028,7 @@ impl RustampApp {
             WinKind::Speed => "Speed",
             WinKind::Analysis => "Analysis",
             WinKind::Reverse => "Reverse",
+            WinKind::Lyrics => "Lyrics",
         }
     }
 
@@ -1009,6 +1046,7 @@ impl RustampApp {
             WinKind::Speed => WindowKind::Speed,
             WinKind::Analysis => WindowKind::Analysis,
             WinKind::Reverse => WindowKind::Reverse,
+            WinKind::Lyrics => WindowKind::Lyrics,
         }
     }
 
@@ -1213,6 +1251,7 @@ impl RustampApp {
                 WinKind::Tools => (main.width as i32 / 2, main.height as i32 + 16),
                 WinKind::Speed => (main.width as i32 / 3, main.height as i32 + 32),
                 WinKind::Analysis => (main.width as i32 / 2, main.height as i32 + 32),
+                WinKind::Lyrics => (main.width as i32, 0),
                 WinKind::Reverse => (main.width as i32 / 5, main.height as i32 + 64),
                 WinKind::Main => (0, 0),
             };
@@ -1270,6 +1309,7 @@ impl RustampApp {
             WinKind::Speed => self.dirty_speed = true,
             WinKind::Analysis => self.dirty_analysis = true,
             WinKind::Reverse => self.dirty_reverse = true,
+            WinKind::Lyrics => self.dirty_lyrics = true,
         }
         // Honor persisted windowshade on the main window.
         if kind == WinKind::Main && self.state.config.read().windowshade {
@@ -1366,6 +1406,7 @@ impl RustampApp {
             WinKind::Speed => self.dirty_speed = true,
             WinKind::Analysis => self.dirty_analysis = true,
             WinKind::Reverse => self.dirty_reverse = true,
+            WinKind::Lyrics => self.dirty_lyrics = true,
             _ => {}
         }
         if let Some((window, ws)) = self.windows.iter_mut().find(|(_, ws)| ws.kind == kind) {
@@ -1600,6 +1641,10 @@ impl RustampApp {
                 .windows
                 .iter()
                 .any(|(_, ws)| ws.kind == WinKind::Reverse && ws.visible),
+            lyrics_open: self
+                .windows
+                .iter()
+                .any(|(_, ws)| ws.kind == WinKind::Lyrics && ws.visible),
             playback_rate: self.playback_rate,
             reverse_enabled: self.reverse_enabled,
             normalize_enabled: self.normalize_enabled,
@@ -1628,7 +1673,7 @@ impl RustampApp {
             WinKind::Eq => self.theme.paint_eq(&ctx),
             WinKind::Settings => self.theme.paint_settings(&ctx),
             WinKind::Tools => self.theme.paint_tools(&ctx),
-            WinKind::Speed | WinKind::Analysis | WinKind::Reverse => {
+            WinKind::Speed | WinKind::Analysis | WinKind::Reverse | WinKind::Lyrics => {
                 self.theme.paint_tool_window(&ctx, Self::to_window_kind(kind))
             }
         };
@@ -2906,6 +2951,9 @@ impl RustampApp {
         }
 
         let mut img = self.paint_window(kind, size, detailed);
+        if kind == WinKind::Lyrics {
+            self.paint_lyrics_window(&mut img);
+        }
         if kind == WinKind::Analysis {
             self.paint_track_info_window(&mut img);
         }
@@ -3128,6 +3176,7 @@ impl RustampApp {
             SliderDrag::NormalizeTarget => self.set_normalize_target(-14.0),
             SliderDrag::BpmTarget => self.set_bpm_target(120.0),
             SliderDrag::Transpose => self.set_transpose(0.0),
+            SliderDrag::LyricsOffset => self.set_lyrics_offset(0),
         }
         self.status_message = "Reset to default (double-click)".into();
         true
@@ -3154,6 +3203,11 @@ impl RustampApp {
             SliderDrag::Transpose => {
                 let st = rustamp_skin::theme::semitones_from_ratio(self.theme.settings_slider_ratio(x, scale));
                 self.set_transpose(st);
+            }
+            SliderDrag::LyricsOffset => {
+                let (bx, _, bw, _) = self.lyrics_slider;
+                let ratio = (x - bx as i32) as f64 / bw.max(1) as f64;
+                self.set_lyrics_offset(crate::lyrics_view::offset_from_ratio(ratio));
             }
             SliderDrag::Volume => {
                 let vol = self.theme.volume_from_x(x, scale);
@@ -3860,6 +3914,9 @@ impl RustampApp {
                 if parsed == WinKind::Analysis && self.track_info_click(x, y) {
                     return DevResponse::ok("consumed by track info");
                 }
+                if parsed == WinKind::Lyrics && self.lyrics_click(x, y) {
+                    return DevResponse::ok("consumed by lyrics");
+                }
                 if parsed == WinKind::Tools && self.tools_panel_click(x, y) {
                     return DevResponse::ok("consumed by tools panel");
                 }
@@ -4308,6 +4365,10 @@ impl RustampApp {
             }
             SkinButton::ToggleSpeed => self.toggle_window(WinKind::Speed, event_loop),
             SkinButton::ToggleAnalysis => self.toggle_window(WinKind::Analysis, event_loop),
+            SkinButton::ToggleLyrics => {
+                self.toggle_window(WinKind::Lyrics, event_loop);
+                self.maybe_load_lyrics();
+            }
             SkinButton::ToggleReverse => self.toggle_window(WinKind::Reverse, event_loop),
             SkinButton::ToggleMixButton => self.toggle_mix_enabled(),
             SkinButton::SetSpeed(percent) => {
@@ -4446,6 +4507,7 @@ impl RustampApp {
                 WinKind::Speed,
                 WinKind::Analysis,
                 WinKind::Reverse,
+                WinKind::Lyrics,
             ] {
                 if seen.contains(&other) {
                     continue;
@@ -4489,7 +4551,7 @@ impl RustampApp {
             vec![kind]
         };
 
-        let anchors: Vec<WindowRect> = [WinKind::Main, WinKind::Eq, WinKind::Playlist, WinKind::Tools, WinKind::Speed, WinKind::Analysis, WinKind::Reverse]
+        let anchors: Vec<WindowRect> = [WinKind::Main, WinKind::Eq, WinKind::Playlist, WinKind::Tools, WinKind::Speed, WinKind::Analysis, WinKind::Reverse, WinKind::Lyrics]
             .into_iter()
             .filter(|k| !exclude.contains(k))
             .filter_map(|k| self.window_rect(k))
@@ -4811,6 +4873,9 @@ impl RustampApp {
                 self.step_speed(1.0, false);
             } else if is_char(&key, "2") {
                 self.toggle_window(WinKind::Analysis, event_loop);
+            } else if is_char(&key, "l") {
+                self.toggle_window(WinKind::Lyrics, event_loop);
+                self.maybe_load_lyrics();
             } else if is_char(&key, "3") {
                 self.toggle_normalize_enabled();
             } else if is_char(&key, "4") {
@@ -5072,6 +5137,16 @@ impl RustampApp {
             }
         }
         self.analysis_error = None;
+        if self.lyrics.as_ref().map(|(p, _)| p) != path.as_ref() {
+            self.lyrics = None;
+            self.lyrics_rx = None;
+            self.lyrics_error = None;
+            self.lyrics_scroll = 0;
+            self.lyrics_confirm_save = false;
+            self.lyrics_line = None;
+            self.dirty_lyrics = true;
+            self.maybe_load_lyrics();
+        }
         if let Some(p) = path.clone() {
             if self.loudness_info.as_ref().map(|(lp, _)| lp) != Some(&p) {
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -5349,6 +5424,7 @@ impl RustampApp {
             "tools" => Some(WinKind::Tools),
             "speed" => Some(WinKind::Speed),
             "analysis" | "analyze" => Some(WinKind::Analysis),
+            "lyrics" => Some(WinKind::Lyrics),
             "reverse" => Some(WinKind::Reverse),
             _ => None,
         }
@@ -5773,6 +5849,8 @@ impl ApplicationHandler<UiAction> for RustampApp {
                                 // Botón Cancelar de la barra de progreso.
                             } else if kind == WinKind::Analysis && self.track_info_click(x, y) {
                                 // Botón Analyze de Track Info.
+                            } else if kind == WinKind::Lyrics && self.lyrics_click(x, y) {
+                                // Ventana de letras.
                             } else if kind == WinKind::Tools && self.tools_panel_click(x, y) {
                                 // Panel de herramientas.
                             } else if kind == WinKind::Playlist
@@ -5867,6 +5945,12 @@ impl ApplicationHandler<UiAction> for RustampApp {
                             MouseScrollDelta::PixelDelta(p) => (p.y / 30.0).round() as i32,
                         };
                         self.scroll_playlist(-lines);
+                    } else if ws.kind == WinKind::Lyrics {
+                        let px = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => (y * 48.0) as i32,
+                            MouseScrollDelta::PixelDelta(p) => p.y as i32,
+                        };
+                        self.lyrics_wheel(-px);
                     } else if ws.kind == WinKind::Analysis {
                         let px = match delta {
                             MouseScrollDelta::LineDelta(_, y) => (y * 48.0) as i32,
@@ -5953,6 +6037,7 @@ impl ApplicationHandler<UiAction> for RustampApp {
                             WinKind::Speed => self.dirty_speed = false,
                             WinKind::Analysis => self.dirty_analysis = false,
                             WinKind::Reverse => self.dirty_reverse = false,
+                            WinKind::Lyrics => self.dirty_lyrics = false,
                         }
                         self.render_window(window_id, ws_kind);
                     }
@@ -5987,6 +6072,7 @@ impl ApplicationHandler<UiAction> for RustampApp {
         if self.tools_panel.poll() {
             self.dirty_tools = true;
         }
+        self.poll_lyrics();
         if let Some(rx) = self.loudness_rx.as_ref() {
             if let Ok(result) = rx.try_recv() {
                 self.loudness_rx = None;
@@ -6222,6 +6308,216 @@ impl RustampApp {
             hover: None,
             focused: false,
         });
+    }
+
+    fn lyrics_visible(&self) -> bool {
+        self.windows.iter().any(|(_, ws)| ws.kind == WinKind::Lyrics && ws.visible)
+    }
+
+    fn lyrics_offset(&self) -> i64 {
+        self.current_track_path()
+            .and_then(|p| self.lyrics_offsets.get(&p.to_string_lossy().to_string()).copied())
+            .unwrap_or(0)
+    }
+
+    fn set_lyrics_offset(&mut self, ms: i64) {
+        let ms = ms.clamp(-crate::lyrics_view::OFFSET_MAX_MS, crate::lyrics_view::OFFSET_MAX_MS);
+        let Some(p) = self.current_track_path() else { return };
+        let key = p.to_string_lossy().to_string();
+        if ms == 0 {
+            self.lyrics_offsets.remove(&key);
+        } else {
+            self.lyrics_offsets.insert(key, ms);
+        }
+        self.dirty_lyrics = true;
+        self.save_session(true);
+    }
+
+    /// Busca la letra de la pista actual si la ventana está abierta y aún no
+    /// se buscó: primero archivo .lrc y etiquetas; internet solo si está ON.
+    fn maybe_load_lyrics(&mut self) {
+        if !self.lyrics_visible() || self.lyrics_rx.is_some() {
+            return;
+        }
+        let Some(path) = self.current_track_path() else { return };
+        if self.lyrics.as_ref().is_some_and(|(p, _)| *p == path) {
+            return;
+        }
+        let online = self.lyrics_online;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.lyrics_rx = Some(rx);
+        self.lyrics_error = None;
+        self.dirty_lyrics = true;
+        let duration = self.current_full.as_ref().map(|f| f.duration_s);
+        let _ = std::thread::Builder::new().name("lyrics".into()).spawn(move || {
+            let result = match rustamp_tools::lyrics::load_local(&path) {
+                Some(l) => Ok(Some(l)),
+                None if online => {
+                    let tags = rustamp_tools::tags::Tags::read(&path).ok();
+                    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                    let (fa, ft) = match stem.split_once(" - ") {
+                        Some((a, t)) => (a.trim().to_string(), t.trim().to_string()),
+                        None => (String::new(), stem.clone()),
+                    };
+                    let artist = tags.as_ref().and_then(|t| t.artist.clone()).unwrap_or(fa);
+                    let title = tags.as_ref().and_then(|t| t.title.clone()).unwrap_or(ft);
+                    let album = tags.as_ref().and_then(|t| t.album.clone());
+                    rustamp_tools::lyrics::fetch_lrclib(&artist, &title, album.as_deref(), duration)
+                        .map_err(|e| e.to_string())
+                }
+                None => Ok(None),
+            };
+            let _ = tx.send((path, result));
+        });
+    }
+
+    fn poll_lyrics(&mut self) {
+        if let Some(rx) = self.lyrics_rx.as_ref() {
+            if let Ok((path, result)) = rx.try_recv() {
+                self.lyrics_rx = None;
+                if Some(&path) == self.current_track_path().as_ref() {
+                    match result {
+                        Ok(l) => self.lyrics = Some((path, l)),
+                        Err(e) => {
+                            self.lyrics_error = Some(e);
+                            self.lyrics = None;
+                        }
+                    }
+                    self.dirty_lyrics = true;
+                } else {
+                    self.maybe_load_lyrics();
+                }
+            }
+        }
+        // Ventana recién abierta (botón, atajo, sesión…): buscar.
+        if self.lyrics_rx.is_none() && self.lyrics_error.is_none() {
+            self.maybe_load_lyrics();
+        }
+        // Repintar solo cuando cambia la línea que suena.
+        if self.lyrics_visible() {
+            if let Some((_, Some(l))) = self.lyrics.as_ref() {
+                if l.synced() {
+                    let pos = *self.state.position_ms.read() as i64 + self.lyrics_offset();
+                    let line = l.current_line(pos);
+                    if line != self.lyrics_line {
+                        self.lyrics_line = line;
+                        self.dirty_lyrics = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn paint_lyrics_window(&mut self, img: &mut RgbaImage) {
+        use crate::lyrics_view::{LyricsInput, LyricsState};
+        let scale = self.scale().max(1);
+        let top_units = if self.theme.id() == ThemeId::RustampClassic { 16 } else { 24 };
+        let top = Self::sp(top_units, scale);
+        let style = self.theme.modal_style();
+        let path = self.current_track_path();
+        let state = match (&path, &self.lyrics, &self.lyrics_error) {
+            (None, _, _) => LyricsState::NoTrack,
+            (Some(_), _, Some(e)) => LyricsState::Failed(e),
+            (Some(p), Some((lp, Some(l))), _) if lp == p => LyricsState::Ready(l),
+            (Some(p), Some((lp, None)), _) if lp == p => LyricsState::NotFound,
+            _ => LyricsState::Loading,
+        };
+        let can_save = matches!(&state, LyricsState::Ready(l) if l.source != rustamp_tools::lyrics::LyricsSource::LrcFile)
+            && path.as_ref().is_some_and(|p| !rustamp_tools::lyrics::lrc_path(p).exists());
+        let save_name = path
+            .as_ref()
+            .map(|p| rustamp_tools::lyrics::lrc_path(p))
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_default();
+        let offset = self.lyrics_offset();
+        let title = if self.track_title.is_empty() { "No track" } else { self.track_title.as_str() };
+        let input = LyricsInput {
+            state,
+            title,
+            pos_ms: *self.state.position_ms.read() as i64 + offset,
+            offset_ms: offset,
+            online: self.lyrics_online,
+            can_save,
+            confirm_save: if self.lyrics_confirm_save && can_save { Some(save_name.as_str()) } else { None },
+            scroll: self.lyrics_scroll,
+        };
+        let layout = crate::lyrics_view::paint(img, &style, scale, top, &input);
+        self.lyrics_actions = layout.actions;
+        self.lyrics_slider = layout.slider;
+        self.lyrics_content_h = layout.content_h;
+        self.lyrics_view_h = layout.view_h;
+    }
+
+    fn lyrics_click(&mut self, x: i32, y: i32) -> bool {
+        use crate::lyrics_view::LyricsAction;
+        let (sx, sy, sw, sh) = self.lyrics_slider;
+        if sw > 0 && x >= sx as i32 && x < (sx + sw) as i32 && y >= sy as i32 && y < (sy + sh) as i32 {
+            self.begin_slider(SliderDrag::LyricsOffset, x, y);
+            return true;
+        }
+        let (ux, uy) = (x.max(0) as u32, y.max(0) as u32);
+        let Some(action) = self
+            .lyrics_actions
+            .iter()
+            .find(|((bx, by, bw, bh), _)| ux >= *bx && ux < bx + bw && uy >= *by && uy < by + bh)
+            .map(|(_, a)| a.clone())
+        else {
+            return false;
+        };
+        match action {
+            LyricsAction::Seek(ms) => {
+                let target = (ms as i64 - self.lyrics_offset()).max(0);
+                self.audio.send(PlayerCommand::SeekMs(target));
+            }
+            LyricsAction::ToggleOnline => {
+                self.lyrics_online = !self.lyrics_online;
+                self.status_message = if self.lyrics_online {
+                    "Lyrics: searching LRCLIB online when there are none locally".into()
+                } else {
+                    "Lyrics: offline (only .lrc files and tags)".into()
+                };
+                // Volver a buscar si no había letra.
+                if self.lyrics.as_ref().is_some_and(|(_, l)| l.is_none()) || self.lyrics_error.is_some() {
+                    self.lyrics = None;
+                    self.lyrics_error = None;
+                }
+                self.save_session(true);
+                self.maybe_load_lyrics();
+            }
+            LyricsAction::Save => self.lyrics_confirm_save = true,
+            LyricsAction::CancelSave => self.lyrics_confirm_save = false,
+            LyricsAction::ConfirmSave => {
+                self.lyrics_confirm_save = false;
+                if let (Some(path), Some((_, Some(l)))) = (self.current_track_path(), self.lyrics.as_ref()) {
+                    self.status_message = match rustamp_tools::lyrics::save_lrc(&path, l) {
+                        Ok(p) => format!("Saved {}", p.display()),
+                        Err(e) => format!("Could not save: {e}"),
+                    };
+                }
+            }
+            LyricsAction::Retry => {
+                self.lyrics = None;
+                self.lyrics_error = None;
+                self.maybe_load_lyrics();
+            }
+        }
+        self.dirty_lyrics = true;
+        true
+    }
+
+    /// Rueda: sobre la barra, desfase ±0.1 s; si no, desplaza la letra
+    /// (solo las que no tienen tiempos).
+    fn lyrics_wheel(&mut self, px: i32) {
+        let (sx, sy, sw, sh) = self.lyrics_slider;
+        let (cx, cy) = (self.cursor.x as u32, self.cursor.y as u32);
+        if cx >= sx && cx < sx + sw && cy >= sy && cy < sy + sh {
+            let step = if px < 0 { 100 } else { -100 };
+            self.set_lyrics_offset(self.lyrics_offset() + step);
+            return;
+        }
+        let max = self.lyrics_content_h.saturating_sub(self.lyrics_view_h);
+        self.lyrics_scroll = (self.lyrics_scroll as i64 + px as i64).clamp(0, max as i64) as u32;
+        self.dirty_lyrics = true;
     }
 
     /// Abre la carátula de la pista actual a su tamaño (hasta el 90 % de la

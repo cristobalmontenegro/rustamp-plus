@@ -640,6 +640,7 @@ impl DarkStudioTheme {
         let tool_x0 = sx(layout::TOOLS_ROW_X, s);
         let tool_buttons = [
             SkinButton::ToggleAnalysis,
+            SkinButton::ToggleLyrics,
         ];
         for (i, button) in tool_buttons.iter().enumerate() {
             r.push(HitRegion {
@@ -1060,7 +1061,7 @@ impl Theme for DarkStudioTheme {
             WindowKind::Playlist => (su(PL_W, s), su(PL_H, s)),
             WindowKind::Eq => (su(EQ_W, s), su(EQ_H, s)),
             WindowKind::Settings => (su(SETTINGS_W, s), su(SETTINGS_H, s)),
-            WindowKind::Analysis => (su(TOOLS_W, s), su(INFO_H, s)),
+            WindowKind::Analysis | WindowKind::Lyrics => (su(TOOLS_W, s), su(INFO_H, s)),
             WindowKind::Tools => (su(TOOLS_PANEL_W, s), su(TOOLS_PANEL_H, s)),
             WindowKind::Speed | WindowKind::Reverse => (su(TOOLS_W, s), su(TOOLS_H, s)),
         }
@@ -1503,6 +1504,20 @@ impl Theme for DarkStudioTheme {
             self.resources.icons.blit(
                 &mut img,
                 IconId::Info,
+                x + tool_w.saturating_sub(sz) / 2,
+                tool_y + tool_h.saturating_sub(sz) / 2,
+                sz,
+            );
+        }
+        // Letras: segundo botón de la fila.
+        {
+            let x = tool_x0 + tool_w + su(4, s);
+            let bg = if ctx.lyrics_open { ACCENT } else { PANEL2 };
+            Self::rounded_fill(&mut img, x, tool_y, tool_w, tool_h, su(4, s), bg);
+            let sz = tool_h.saturating_sub(su(4, s)).max(8);
+            self.resources.icons.blit(
+                &mut img,
+                IconId::Lyrics,
                 x + tool_w.saturating_sub(sz) / 2,
                 tool_y + tool_h.saturating_sub(sz) / 2,
                 sz,
@@ -1992,6 +2007,7 @@ impl Theme for DarkStudioTheme {
         let title = match kind {
             WindowKind::Speed => "Playback Speed",
             WindowKind::Analysis => "Track Info",
+            WindowKind::Lyrics => "Lyrics",
             WindowKind::Reverse => "Reverse Playback",
             _ => "Tools",
         };
@@ -2422,7 +2438,7 @@ impl Theme for DarkStudioTheme {
             WindowKind::Eq => Self::eq_hits(scale),
             WindowKind::Settings => Self::settings_hits(self.settings_tab.get(), scale),
             WindowKind::Tools => Self::tools_window_hits(scale),
-            WindowKind::Speed | WindowKind::Analysis | WindowKind::Reverse => {
+            WindowKind::Speed | WindowKind::Analysis | WindowKind::Reverse | WindowKind::Lyrics => {
                 Self::tool_hits(kind, scale)
             }
         };

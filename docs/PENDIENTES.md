@@ -163,7 +163,7 @@ Entre comillas, las palabras del usuario.
 | 37 | "Tools se ve medio raro tiene texto montado, y no es claro como funciona eso... rename, que rename hace?… debe ir avisando las cosas, claramente, paso a paso… si es necesario un panel adicional para estas herramientas, deberías considerarlo" (eligió: panel aparte con vista previa, confirmación y deshacer) | ✅ 0.3.0 |
 | 38 | "el replaygain no es lo mismo que normalize?" → "si esta bueno" (Normalize por pista o por álbum, leyendo etiquetas ReplayGain) | ✅ 0.3.0 |
 | 39 | "alguna idea que robar/copiar a otros reproductores open source? Esto desde tools... quizás conversión entre formatos, lectura de distintos formatos?" → "creo todas las ideas son buenas, siempre que el usuario tenga el control / lo que corresponda a tools dejarlo ahí..." (conversión de formatos, gapless, playlists inteligentes, scrobbling, más formatos/CUE) | ⏳ |
-| 40 | "para lyrics debería haber otra pantallita que activas/desactivas, y si claro sincronizada sería bueno!" | ⏳ |
+| 40 | "para lyrics debería haber otra pantallita que activas/desactivas, y si claro sincronizada sería bueno!" | ✅ 0.4.0 |
 | 41 | "editor de etiquetas en tools, misma estrategia que el usuario tenga todo el control, mostrar advertencias en caso que se requiera..." | ⏳ |
 | 42 | "completa eso, te dejo trabajando / compila, push, commit, release / quedate trabajando hasta terminar" | ⏳ |
 | 43 | "pitch constant eso creo no sirve?" | ✅ 0.3.0 |

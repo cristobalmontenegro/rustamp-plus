@@ -125,6 +125,8 @@ pub struct ThemeContext<'a> {
     pub analysis_open: bool,
     /// Whether the reverse window is currently visible.
     pub reverse_open: bool,
+    /// Ventana de letras visible.
+    pub lyrics_open: bool,
     // ── Tool state (rendered inside the tool windows) ──────────────────
     /// Current playback rate (1.0 = normal).
     pub playback_rate: f64,

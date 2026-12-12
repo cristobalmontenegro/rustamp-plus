@@ -44,6 +44,7 @@ pub fn tooltip_for(button: SkinButton) -> &'static str {
         SkinButton::ToggleTools => "Music library tools",
         SkinButton::ToggleSpeed => "Playback speed",
         SkinButton::ToggleAnalysis => "Track info",
+        SkinButton::ToggleLyrics => "Lyrics (synced when available) · Alt+L",
         SkinButton::ToggleReverse => "Reverse playback",
         SkinButton::SetSpeed(_) => "Playback speed",
         SkinButton::RunAnalysis => "Analyze current track",

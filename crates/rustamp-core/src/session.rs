@@ -87,6 +87,10 @@ pub struct SessionState {
     pub position_ms: u64,
     /// Buscar créditos y biografía en internet (Track Info).
     pub online_info: bool,
+    /// Buscar letras en LRCLIB (internet). Apagado por defecto.
+    pub lyrics_online: bool,
+    /// Desfase de la letra por pista (ruta → ms).
+    pub lyrics_offsets: BTreeMap<String, i64>,
 }
 
 impl Default for SessionState {
@@ -110,6 +114,8 @@ impl Default for SessionState {
             eq_preset: None,
             settings_tab: 0,
             online_info: true,
+            lyrics_online: false,
+            lyrics_offsets: BTreeMap::new(),
             windows: BTreeMap::new(),
             track: None,
             position_ms: 0,

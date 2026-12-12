@@ -18,6 +18,7 @@ pub mod tags;
 pub mod tagfields;
 pub mod plan;
 pub mod loudness;
+pub mod lyrics;
 pub mod util;
 
 use anyhow::{Context, Result};

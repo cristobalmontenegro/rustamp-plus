@@ -53,8 +53,12 @@ fn spawn_mpris(proxy: EventLoopProxy<UiAction>, state: Arc<PlayerStateMachine>) 
     use rustamp_core::events::PlaybackState;
     use souvlaki::{MediaControls, MediaMetadata, MediaPlayback, PlatformConfig};
     let spawned = std::thread::Builder::new().name("mpris".into()).spawn(move || {
+        // Nombre único por proceso (lo permite MPRIS): con dos RustAMP+
+        // abiertos, "rustamp" a secas ya estaba ocupado y el hilo de
+        // souvlaki entraba en pánico (NameTaken).
+        let name: &'static str = Box::leak(format!("rustamp.instance{}", std::process::id()).into_boxed_str());
         let config = PlatformConfig {
-            dbus_name: "rustamp",
+            dbus_name: name,
             display_name: "RustAMP",
             hwnd: None,
         };
