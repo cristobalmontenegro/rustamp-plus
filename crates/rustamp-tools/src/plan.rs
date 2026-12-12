@@ -69,7 +69,7 @@ impl ToolKind {
             ToolKind::Complete => "Rellena año, álbum, pista, género, BPM y carátula que falten (MusicBrainz).",
             ToolKind::Dedupe => "Encuentra canciones repetidas y aparta las copias que sobran a una carpeta.",
             ToolKind::EditTags => "Cambia a mano artista, álbum, género, año… de uno o varios archivos a la vez.",
-            ToolKind::Convert => "Crea copias en FLAC o WAV en la subcarpeta  convertido/ . Los originales no se tocan.",
+            ToolKind::Convert => "Crea copias en FLAC, WAV, MP3, OGG u Opus en la subcarpeta  convertido/ . Los originales no se tocan.",
         }
     }
 
@@ -114,10 +114,10 @@ impl ToolKind {
                 "NO hace: no renombra ni mueve archivos ni cambia el audio.",
             ],
             ToolKind::Convert => &[
-                "Hace: lee cualquier formato que el reproductor abre y escribe una COPIA en FLAC o WAV.",
+                "Hace: lee cualquier formato que el reproductor abre y escribe una COPIA en el formato elegido (todo incluido, sin instalar nada).",
                 "Hace: copia etiquetas y carátula. Las copias van a  convertido/  con las mismas subcarpetas.",
-                "Avisa si el original es MP3/OGG/AAC…: la copia sin pérdida ocupa más pero NO suena mejor.",
-                "NO hace: nunca borra ni sobrescribe. No convierte a MP3/OGG (no hay codificador libre en Rust puro).",
+                "Avisa si el original ya tiene pérdida (MP3/OGG/AAC…): a FLAC/WAV no suena mejor; a otro formato con pérdida pierde algo más.",
+                "NO hace: nunca borra ni sobrescribe.",
             ],
         }
     }
@@ -867,12 +867,18 @@ fn plan_convert(plan: &mut Plan, files: &[PathBuf]) -> Result<()> {
             plan.skipped.push((r, "la copia ya existe en convertido/".into()));
             continue;
         }
-        let warning = crate::convert::is_lossy(path).then(|| {
-            format!(
+        let warning = match (crate::convert::is_lossy(path), target.lossy()) {
+            (true, false) => Some(format!(
                 "el original es {} (con pérdida): la copia ocupará más pero no sonará mejor",
                 ext.to_uppercase()
-            )
-        });
+            )),
+            (true, true) => Some(format!(
+                "de {} a {}: pasar de un formato con pérdida a otro pierde algo más de calidad",
+                ext.to_uppercase(),
+                target.ext().to_uppercase()
+            )),
+            _ => None,
+        };
         plan.changes.push(Change {
             before: r,
             after: rel(&plan.root, &to),

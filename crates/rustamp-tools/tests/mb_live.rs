@@ -16,3 +16,16 @@ fn print_tags() {
         println!("{k}: {}", v.chars().take(80).collect::<String>());
     }
 }
+
+/// Decodifica DECODE_FILE y muestra el error completo.
+#[test]
+#[ignore]
+fn decode_any() {
+    let p = std::env::var("DECODE_FILE").expect("DECODE_FILE");
+    let mut n = 0usize;
+    let r = rustamp_tools::decode::decode_file(std::path::Path::new(&p), None, |_, c| {
+        n += c.len();
+        true
+    });
+    println!("samples={n} result={:?}", r.map_err(|e| format!("{e:#}")));
+}

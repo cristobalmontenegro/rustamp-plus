@@ -22,3 +22,14 @@ instalar:
 - wavicle 0.1 (MIT OR Apache-2.0): WavPack (.wv).
 WMA no tiene decodificador libre en Rust: RustAMP+ usa ffmpeg solo si el
 usuario ya lo tiene instalado; no se distribuye.
+
+Codificadores para Tools → Convertir (van compilados dentro del programa, sin
+nada que instalar):
+- LAME, vía mp3lame-sys y mp3lame-encoder (LGPL-3.0): MP3. LAME se compila
+  desde el código fuente que trae mp3lame-sys; cualquiera puede recompilar
+  RustAMP+ con otra versión de LAME a partir de este repositorio
+  (cargo build --release), como pide la LGPL.
+- libvorbis con aoTuV/Lancer, vía vorbis_rs y aotuv_lancer_vorbis_sys
+  (BSD-3-Clause): Ogg Vorbis.
+- opus-rs (BSD-3-Clause): codificador Opus en Rust puro.
+- ogg (BSD-3-Clause): contenedor Ogg para Opus.

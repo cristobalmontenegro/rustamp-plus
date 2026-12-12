@@ -31,7 +31,9 @@ pub fn decode_file(
     let (source, hint) = rustamp_formats::open(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     let mss = MediaSourceStream::new(source, Default::default());
     let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        // Sin gapless, el retardo del codificador MP3/AAC (~1100 muestras de
+        // silencio) pasaría a las copias convertidas.
+        .format(&hint, mss, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default())
         .with_context(|| format!("formato no reconocido: {}", path.display()))?;
     let mut format = probed.format;
     let track = format
@@ -85,7 +87,11 @@ pub fn decode_file(
             samples = &samples[..samples.len().min(left)];
         }
         if samples.is_empty() {
-            break;
+            // El primer paquete de Vorbis/Opus no da muestras: seguir.
+            if limit.is_some_and(|l| frames_done >= l) {
+                break;
+            }
+            continue;
         }
         decoded_any = true;
         frames_done += (samples.len() / info.channels) as u64;

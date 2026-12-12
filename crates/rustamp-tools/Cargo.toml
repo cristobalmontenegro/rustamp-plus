@@ -34,6 +34,11 @@ ebur128 = "0.1"
 rusty-chromaprint = "0.3"
 rustfft = "6"
 flacenc = "0.5.1"
+mp3lame-encoder = "0.3"
+vorbis_rs = "0.5"
+opus-rs = "0.1"
+ogg = "0.9"
+rubato = { workspace = true }
 hound = "3.5.1"
 
 [dev-dependencies]

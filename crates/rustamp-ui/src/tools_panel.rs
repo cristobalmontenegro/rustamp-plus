@@ -953,15 +953,35 @@ impl ToolsPanel {
                 y = self.paint_tag_form(c, p, y, hits);
             }
             ToolKind::Convert => {
+                use rustamp_tools::convert::ConvertFormat;
+                let cur = self.options.convert_to;
                 p.caption(c, 0, y + sp(4), "Convertir a:", st.muted);
                 let mut x = sp(110);
-                for t in rustamp_tools::convert::ConvertTarget::ALL {
-                    let bw = p.text_w(t.label()) + sp(18);
-                    p.segment(c, x, y, bw, sp(24), t.label(), self.options.convert_to == t);
-                    hits.push(((x, y, bw, sp(24)), PanelAction::SetConvert(t)));
+                for f in ConvertFormat::ALL {
+                    let bw = p.text_w(f.label()) + sp(26);
+                    p.segment(c, x, y, bw, sp(24), f.label(), cur.format() == f);
+                    hits.push(((x, y, bw, sp(24)), PanelAction::SetConvert(f.presets()[0])));
                     x += bw + sp(2);
                 }
                 y += sp(30);
+                p.caption(c, 0, y + sp(4), "Calidad:", st.muted);
+                let mut x = sp(110);
+                for t in cur.format().presets() {
+                    let bw = p.text_w(t.preset_label()) + sp(18);
+                    p.segment(c, x, y, bw, sp(24), t.preset_label(), cur == *t);
+                    hits.push(((x, y, bw, sp(24)), PanelAction::SetConvert(*t)));
+                    x += bw + sp(2);
+                }
+                y += sp(30);
+                let note = match cur.format() {
+                    ConvertFormat::Flac => "Sin pérdida: suena igual que el original.",
+                    ConvertFormat::Wav => "Sin pérdida y sin comprimir: ocupa mucho.",
+                    ConvertFormat::Mp3 => "MP3 con LAME (incluido). V0 recomendado: calidad alta y tamaño razonable.",
+                    ConvertFormat::Ogg => "Ogg Vorbis (aoTuV, incluido). q6 es transparente para casi todos.",
+                    ConvertFormat::Opus => "Opus (incluido): lo mejor por tamaño; 128 kbps ya es muy alto.",
+                };
+                p.caption(c, 0, y, note, st.muted);
+                y += line;
                 p.caption(c, 0, y, &format!("Las copias quedan en: {}", self.root.join(plan::CONVERT_DIR).display()), st.text);
                 y += line;
                 p.caption(c, 0, y, "Convertir tarda (hay que decodificar todo el audio); se puede cancelar entre archivos.", st.muted);
