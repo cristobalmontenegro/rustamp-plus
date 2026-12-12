@@ -11,6 +11,7 @@ anyhow = { workspace = true }
 dirs = "6"
 arboard = "3" # clipboard on dialog thread only (never UI thread)
 image = { workspace = true }
+lofty = { workspace = true }
 parking_lot = { workspace = true }
 rfd = { workspace = true }
 rustamp-audio = { workspace = true }

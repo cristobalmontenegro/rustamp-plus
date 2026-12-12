@@ -52,7 +52,7 @@ así el dock deja de mostrar una rueda dentada. Para rehacerlo o quitarlo:
 | Alt+S / Alt+T | Settings / Tools |
 | Alt+2 | Track Info |
 | Alt+3 | Normalización de volumen (opciones en Settings → Normalize) |
-| Alt+4 | Sincronización por BPM (Settings → BPM Sync) |
+| Alt+4 | Sincronización por BPM: tempo objetivo 40–240 (Settings → BPM Sync) |
 | Alt+5 (o Alt+R) | Reproducción hacia atrás |
 | Alt+6 | Mezcla / crossfade (Settings → Mix) |
 | Alt+A | Analizar la pista actual |

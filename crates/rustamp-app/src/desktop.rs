@@ -50,12 +50,21 @@ pub fn desktop_entry(exe: &Path) -> String {
 pub fn install(force: bool) -> Result<PathBuf> {
     let data = data_home().context("no se encontró la carpeta personal")?;
     let desktop = data.join("applications/rustamp.desktop");
-    if desktop.exists() && !force {
-        return Ok(desktop);
-    }
     let exe = std::env::var_os("APPIMAGE")
         .map(PathBuf::from)
         .unwrap_or(std::env::current_exe().context("no se pudo saber la ruta del ejecutable")?);
+    if desktop.exists() && !force {
+        // Ya hay acceso directo: solo se rehace si apunta a un ejecutable que
+        // ya no existe (se movió o se borró la versión anterior).
+        let old = std::fs::read_to_string(&desktop).unwrap_or_default();
+        let target = old
+            .lines()
+            .find_map(|l| l.strip_prefix("Exec="))
+            .map(|e| e.trim_end_matches(" %F").trim_matches('"').to_string());
+        if target.is_some_and(|t| Path::new(&t).exists()) {
+            return Ok(desktop);
+        }
+    }
     let icon = image::load_from_memory(ICON_PNG).context("icono inválido")?;
     for size in SIZES {
         let dir = data.join(format!("icons/hicolor/{size}x{size}/apps"));
@@ -77,13 +86,34 @@ pub fn install(force: bool) -> Result<PathBuf> {
         .args(["-f", "-t"])
         .arg(data.join("icons/hicolor"))
         .output();
+    set_file_icon(&exe, &data.join("icons/hicolor/256x256/apps/rustamp.png"));
     Ok(desktop)
+}
+
+/// Icono propio para el archivo del programa en el gestor de archivos
+/// (Nautilus/Nemo/Caja lo leen de los metadatos de GIO). Un ejecutable de
+/// Linux no puede llevar el icono dentro, así que sin esto se ve una rueda.
+fn set_file_icon(exe: &Path, icon: &Path) {
+    let uri = format!("file://{}", icon.display());
+    let _ = std::process::Command::new("gio")
+        .args(["set", "-t", "string"])
+        .arg(exe)
+        .arg("metadata::custom-icon")
+        .arg(uri)
+        .output();
 }
 
 /// Quita lo que instaló `install`.
 pub fn uninstall() -> Result<()> {
     let data = data_home().context("no se encontró la carpeta personal")?;
     let _ = std::fs::remove_file(data.join("applications/rustamp.desktop"));
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new("gio")
+            .args(["set", "-t", "unset"])
+            .arg(exe)
+            .arg("metadata::custom-icon")
+            .output();
+    }
     for size in SIZES.iter().copied().chain([512]) {
         let _ = std::fs::remove_file(data.join(format!("icons/hicolor/{size}x{size}/apps/rustamp.png")));
     }

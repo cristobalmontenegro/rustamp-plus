@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -104,6 +104,9 @@ enum SliderDrag {
     BpmTarget,
 }
 
+/// Ancho (unidades) de la zona "Rename" en el selector de playlists.
+const RENAME_W: u32 = 52;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ContextAction {
     Favorite,
@@ -202,6 +205,11 @@ enum PlaylistOverlay {
     /// Confirm removal of the current multi-selection (button "-" / Delete key).
     ConfirmRemoveSelected {
         count: usize,
+    },
+    /// Cambiar el nombre de una playlist.
+    RenamePlaylist {
+        index: usize,
+        buffer: String,
     },
 }
 
@@ -394,6 +402,11 @@ pub struct RustampApp {
     online_info: Option<rustamp_tools::online::OnlineInfo>,
     online_error: Option<String>,
     online_rx: Option<Receiver<(String, Result<rustamp_tools::online::OnlineInfo, String>)>>,
+    /// Lectura de duraciones de la lista en segundo plano.
+    duration_rx: Option<Receiver<Vec<(PathBuf, u64)>>>,
+    duration_tried: std::collections::HashSet<PathBuf>,
+    /// Cursor actual sobre la playlist (para no cambiarlo en cada movimiento).
+    playlist_cursor: winit::window::CursorIcon,
     /// Análisis masivo de la playlist en curso.
     batch_analysis_running: bool,
     /// Progreso del análisis masivo (completadas, totales).
@@ -526,6 +539,9 @@ impl RustampApp {
             online_info: None,
             online_error: None,
             online_rx: None,
+            duration_rx: None,
+            duration_tried: std::collections::HashSet::new(),
+            playlist_cursor: winit::window::CursorIcon::Default,
             batch_analysis_running: false,
             batch_analysis_progress: (0, 0),
             batch_analysis_rx: None,
@@ -1427,18 +1443,24 @@ impl RustampApp {
                         playing: Some(index) == current,
                         favorite: entry.favorite,
                         extra: if kind == WinKind::Playlist {
-                            entry
-                                .location
-                                .as_path()
-                                .and_then(|p| self.analysis_cache.get(p))
-                                .and_then(|e| {
-                                    let bpm = e.full.as_ref().and_then(|f| f.bpm).or(e.bpm.map(f64::from))?;
-                                    let key = e.full.as_ref().and_then(|f| f.camelot.clone());
-                                    Some(match key {
-                                        Some(k) => format!("{bpm:.0} · {k}"),
-                                        None => format!("{bpm:.0}"),
-                                    })
+                            let path = entry.location.as_path();
+                            let cached = path.and_then(|p| self.analysis_cache.get(p));
+                            let tempo = cached.and_then(|e| {
+                                let bpm = e.full.as_ref().and_then(|f| f.bpm).or(e.bpm.map(f64::from))?;
+                                let key = e.full.as_ref().and_then(|f| f.camelot.clone());
+                                Some(match key {
+                                    Some(k) => format!("{bpm:.0} · {k}"),
+                                    None => format!("{bpm:.0}"),
                                 })
+                            });
+                            let ms = entry.duration_ms.or_else(|| {
+                                cached.and_then(|e| e.full.as_ref()).map(|f| (f.duration_s * 1000.0) as u64)
+                            });
+                            let time = ms.filter(|&ms| ms > 0).map(format_track_len);
+                            match (tempo, time) {
+                                (Some(a), Some(b)) => Some(format!("{a}   {b}")),
+                                (a, b) => a.or(b),
+                            }
                         } else {
                             None
                         },
@@ -1845,6 +1867,15 @@ impl RustampApp {
                         if i == active { style.accent } else { style.text },
                         scale,
                     );
+                    // "Rename" a la derecha de cada fila.
+                    style.draw_caption(
+                        img,
+                        px + panel_w.saturating_sub(Self::sp(RENAME_W, scale)),
+                        iy + Self::sp(3, scale),
+                        "Rename",
+                        style.muted,
+                        scale,
+                    );
                 }
                 let base = py + Self::sp(8, scale) + names.len().max(1) as u32 * row_h;
                 style.paint_divider(
@@ -1960,6 +1991,34 @@ impl RustampApp {
                     style.text,
                     scale,
                 );
+            }
+            PlaylistOverlay::RenamePlaylist { buffer, .. } => {
+                let (panel_w, panel_h, px, py, btn_y, btn_h, btn_w) =
+                    Self::url_modal_layout(img.width(), img.height(), scale);
+                style.paint_panel(img, px, py, panel_w, panel_h, Some(style.accent));
+                style.draw_body(img, px + Self::sp(8, scale), py + Self::sp(8, scale), "Rename playlist", style.accent, scale);
+                style.paint_input(
+                    img,
+                    px + Self::sp(8, scale),
+                    py + Self::sp(26, scale),
+                    panel_w.saturating_sub(Self::sp(16, scale)),
+                    Self::sp(18, scale),
+                );
+                style.draw_body(img, px + Self::sp(12, scale), py + Self::sp(30, scale), &format!("{buffer}|"), style.text, scale);
+                style.draw_caption(
+                    img,
+                    px + Self::sp(8, scale),
+                    py + Self::sp(48, scale),
+                    "Enter to save · Esc to cancel",
+                    style.muted,
+                    scale,
+                );
+                let gap = Self::sp(6, scale);
+                for (i, label) in ["Save", "Clear", "Cancel"].iter().enumerate() {
+                    let bx = px + Self::sp(8, scale) + i as u32 * (btn_w + gap);
+                    style.paint_button(img, bx, btn_y, btn_w, btn_h, false);
+                    style.draw_caption(img, bx + Self::sp(8, scale), btn_y + Self::sp(4, scale), label, if i == 0 { style.accent } else { style.text }, scale);
+                }
             }
             PlaylistOverlay::UrlInput { buffer, loading } => {
                 let (panel_w, panel_h, px, py, btn_y, btn_h, btn_w) =
@@ -2241,6 +2300,20 @@ impl RustampApp {
                 }
                 true
             }
+            PlaylistOverlay::RenamePlaylist { .. } => {
+                match self.hit_url_modal(x, y, scale) {
+                    UrlModalHit::Paste => self.submit_rename(),
+                    UrlModalHit::Add => {
+                        if let PlaylistOverlay::RenamePlaylist { buffer, .. } = &mut self.playlist_overlay {
+                            buffer.clear();
+                        }
+                    }
+                    UrlModalHit::Cancel => self.playlist_overlay = PlaylistOverlay::None,
+                    _ => {}
+                }
+                self.mark_playlist_dirty();
+                true
+            }
             PlaylistOverlay::UrlInput { loading, .. } => {
                 let loading = loading;
                 let hit = self.hit_url_modal(x, y, scale);
@@ -2306,7 +2379,16 @@ impl RustampApp {
                     return true;
                 }
                 let rel = (y - py - Self::spi(6, scale)) / row_h;
-                if rel >= 0 && (rel as usize) < names.len() {
+                let on_rename = x >= px + panel_w - Self::spi(RENAME_W as i32 + 4, scale);
+                if rel >= 0 && (rel as usize) < names.len() && on_rename {
+                    let idx = rel as usize;
+                    self.playlist_overlay = PlaylistOverlay::RenamePlaylist {
+                        index: idx,
+                        buffer: names[idx].clone(),
+                    };
+                    self.mark_playlist_dirty();
+                    return true;
+                } else if rel >= 0 && (rel as usize) < names.len() {
                     let idx = rel as usize;
                     if let Err(e) = self.state.switch_playlist(idx) {
                         self.status_message = e;
@@ -2572,6 +2654,53 @@ impl RustampApp {
         self.dirty_main = true;
         self.dirty_playlist = true;
         self.pending_url_load_rx = Some(spawn_resolve_drive_url(url));
+    }
+
+    fn submit_rename(&mut self) {
+        let PlaylistOverlay::RenamePlaylist { index, buffer } = &self.playlist_overlay else { return };
+        match self.state.rename_playlist(*index, buffer) {
+            Ok(name) => {
+                self.status_message = format!("Playlist renamed to {name}");
+                self.playlist_overlay = PlaylistOverlay::None;
+            }
+            Err(e) => self.status_message = e,
+        }
+        self.dirty_main = true;
+        self.mark_playlist_dirty();
+    }
+
+    fn handle_rename_key(&mut self, key: &Key, key_state: ElementState) -> bool {
+        if !matches!(self.playlist_overlay, PlaylistOverlay::RenamePlaylist { .. }) {
+            return false;
+        }
+        if key_state != ElementState::Pressed {
+            return true;
+        }
+        match key {
+            Key::Named(NamedKey::Escape) => self.playlist_overlay = PlaylistOverlay::None,
+            Key::Named(NamedKey::Enter) => self.submit_rename(),
+            _ => {
+                let ctrl = self.modifiers.control_key() || self.modifiers.alt_key();
+                if let PlaylistOverlay::RenamePlaylist { buffer, .. } = &mut self.playlist_overlay {
+                    match key {
+                        Key::Named(NamedKey::Backspace) => {
+                            buffer.pop();
+                        }
+                        Key::Named(NamedKey::Space) => buffer.push(' '),
+                        Key::Character(c) if !ctrl => {
+                            for ch in c.chars().filter(|ch| !ch.is_control()) {
+                                if buffer.chars().count() < 40 {
+                                    buffer.push(ch);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        self.mark_playlist_dirty();
+        true
     }
 
     fn handle_url_input_key(&mut self, key: &Key, key_state: ElementState) -> bool {
@@ -4189,6 +4318,31 @@ impl RustampApp {
         snapped
     }
 
+    /// Zona de redimensionado bajo el cursor (solo la playlist cambia de tamaño):
+    /// la esquina inferior derecha y los bordes derecho e inferior.
+    fn resize_dir_at(&self, window_id: WindowId, kind: WinKind, x: i32, y: i32) -> Option<ResizeDirection> {
+        if kind != WinKind::Playlist {
+            return None;
+        }
+        let size = self.windows.iter().find(|(w, _)| w.id() == window_id)?.0.inner_size();
+        let (w, h) = (size.width as i32, size.height as i32);
+        let edge = Self::spi(5, self.scale().max(1)).max(4);
+        let corner = edge * 3;
+        let near_right = x >= w - edge;
+        let near_bottom = y >= h - edge;
+        if self.hit_button(kind, x, y) == SkinButton::ResizeSe
+            || (x >= w - corner && y >= h - corner && (near_right || near_bottom))
+        {
+            Some(ResizeDirection::SouthEast)
+        } else if near_right && y > edge * 4 {
+            Some(ResizeDirection::East)
+        } else if near_bottom {
+            Some(ResizeDirection::South)
+        } else {
+            None
+        }
+    }
+
     fn handle_mouse_press(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -4197,6 +4351,15 @@ impl RustampApp {
         x: i32,
         y: i32,
     ) {
+        // Bordes y esquina de la playlist: redimensionar.
+        if let Some(dir) = self.resize_dir_at(window_id, kind, x, y) {
+            if let Some((window, _)) = self.windows.iter().find(|(w, _)| w.id() == window_id) {
+                if let Err(err) = window.drag_resize_window(dir) {
+                    tracing::warn!(target: "rustamp_ui", error = %err, "drag_resize_window failed");
+                }
+            }
+            return;
+        }
         let button = self.hit_button(kind, x, y);
         if button == SkinButton::TitleDrag {
             let last_pos = self
@@ -4336,6 +4499,9 @@ impl RustampApp {
 
     fn handle_key(&mut self, event_loop: &ActiveEventLoop, key: Key, key_state: ElementState) {
         // URL modal captures keyboard (paste / type / enter / esc).
+        if self.handle_rename_key(&key, key_state) {
+            return;
+        }
         if self.handle_url_input_key(&key, key_state) {
             return;
         }
@@ -5271,8 +5437,22 @@ impl ApplicationHandler<UiAction> for RustampApp {
                         self.playlist_custom_size = Some(size);
                     }
                 }
-                if let Some(ws) = self.surfaces.get_mut(&window_id) {
-                    Self::resize_surface(&mut ws.surface, size, "WindowEvent::Resized");
+                let resized = match self.surfaces.get_mut(&window_id) {
+                    Some(ws) => Self::resize_surface(&mut ws.surface, size, "WindowEvent::Resized"),
+                    None => false,
+                };
+                // Pintar ya, en el mismo evento: si se espera al siguiente
+                // ciclo, el área nueva se ve negra mientras se arrastra.
+                if resized {
+                    let kind = self
+                        .windows
+                        .iter()
+                        .find(|(w, ws)| w.id() == window_id && ws.visible)
+                        .map(|(_, ws)| ws.kind);
+                    if let Some(kind) = kind {
+                        self.render_window(window_id, kind);
+                        self.last_paint = Instant::now();
+                    }
                 }
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
@@ -5288,6 +5468,22 @@ impl ApplicationHandler<UiAction> for RustampApp {
                 self.cursor = position;
                 let x = position.x as i32;
                 let y = position.y as i32;
+                // Cursor de redimensionar sobre la esquina y los bordes.
+                if let Some((window, ws)) = self.windows.iter().find(|(w, _)| w.id() == window_id) {
+                    if ws.kind == WinKind::Playlist {
+                        use winit::window::CursorIcon;
+                        let icon = match self.resize_dir_at(window_id, ws.kind, x, y) {
+                            Some(ResizeDirection::SouthEast) => CursorIcon::SeResize,
+                            Some(ResizeDirection::East) => CursorIcon::EResize,
+                            Some(ResizeDirection::South) => CursorIcon::SResize,
+                            _ => CursorIcon::Default,
+                        };
+                        if self.playlist_cursor != icon {
+                            self.playlist_cursor = icon;
+                            window.set_cursor(icon);
+                        }
+                    }
+                }
                 // Tooltip: el botón bajo el cursor de esta ventana.
                 let kind_now = self
                     .windows
@@ -5532,6 +5728,7 @@ impl ApplicationHandler<UiAction> for RustampApp {
         self.poll_audio();
         self.poll_online();
         self.maybe_fetch_online();
+        self.poll_durations();
         self.poll_file_dialogs();
         self.poll_dev_commands(event_loop);
 
@@ -6137,6 +6334,56 @@ impl RustampApp {
         });
     }
 
+    /// Rellena la duración de las pistas locales que aún no la tienen.
+    fn poll_durations(&mut self) {
+        if let Some(rx) = &self.duration_rx {
+            let mut got = Vec::new();
+            let mut done = false;
+            loop {
+                match rx.try_recv() {
+                    Ok(batch) => got.extend(batch),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(_) => {
+                        done = true;
+                        break;
+                    }
+                }
+            }
+            if done {
+                self.duration_rx = None;
+            }
+            if !got.is_empty() {
+                let map: HashMap<PathBuf, u64> = got.into_iter().filter(|(_, ms)| *ms > 0).collect();
+                let mut pl = self.state.playlist.write();
+                for e in pl.entries_mut() {
+                    if e.duration_ms.is_none() {
+                        if let Some(ms) = e.location.as_path().and_then(|p| map.get(p)) {
+                            e.duration_ms = Some(*ms);
+                        }
+                    }
+                }
+                drop(pl);
+                self.dirty_playlist = true;
+            }
+            return;
+        }
+        let missing: Vec<PathBuf> = self
+            .state
+            .playlist
+            .read()
+            .entries()
+            .iter()
+            .filter(|e| e.duration_ms.is_none())
+            .filter_map(|e| e.location.as_path().map(Path::to_path_buf))
+            .filter(|p| !self.duration_tried.contains(p))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        self.duration_tried.extend(missing.iter().cloned());
+        self.duration_rx = Some(spawn_duration_scan(missing));
+    }
+
     fn poll_online(&mut self) {
         let Some(rx) = &self.online_rx else { return };
         match rx.try_recv() {
@@ -6294,5 +6541,49 @@ impl RustampApp {
             self.dirty_playlist = true;
         }
         inside
+    }
+}
+
+/// Duración para la lista: "3:45", o "1:02:10" si pasa de una hora.
+fn format_track_len(ms: u64) -> String {
+    let t = ms / 1000;
+    if t >= 3600 {
+        format!("{}:{:02}:{:02}", t / 3600, (t / 60) % 60, t % 60)
+    } else {
+        format!("{}:{:02}", t / 60, t % 60)
+    }
+}
+
+/// Lee la duración de cada archivo desde su cabecera (sin decodificar el
+/// audio) en un hilo aparte; manda los resultados por lotes.
+fn spawn_duration_scan(paths: Vec<PathBuf>) -> Receiver<Vec<(PathBuf, u64)>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().name("durations".into()).spawn(move || {
+        let mut batch = Vec::new();
+        for p in paths {
+            let ms = lofty::probe::Probe::open(&p)
+                .ok()
+                .map(|probe| probe.options(lofty::config::ParseOptions::new().read_tags(false).read_cover_art(false)))
+                .and_then(|probe| probe.read().ok())
+                .map(|f| lofty::file::AudioFile::properties(&f).duration().as_millis() as u64)
+                .unwrap_or(0);
+            batch.push((p, ms));
+            if batch.len() >= 40 {
+                if tx.send(std::mem::take(&mut batch)).is_err() {
+                    return;
+                }
+            }
+        }
+        let _ = tx.send(batch);
+    });
+    rx
+}
+
+#[cfg(test)]
+mod len_tests {
+    #[test]
+    fn track_len() {
+        assert_eq!(super::format_track_len(225_000), "3:45");
+        assert_eq!(super::format_track_len(3_730_000), "1:02:10");
     }
 }

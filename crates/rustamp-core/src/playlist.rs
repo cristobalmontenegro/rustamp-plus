@@ -662,6 +662,29 @@ impl PlaylistLibrary {
         Ok(self.playlists[self.active].playlist.clone())
     }
 
+    /// Cambia el nombre de una playlist. Quita espacios sobrantes, no admite
+    /// nombres vacíos ni repetidos y limita a 40 caracteres.
+    pub fn rename(&mut self, index: usize, name: &str) -> Result<String, String> {
+        let clean: String = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let clean: String = clean.chars().filter(|c| !c.is_control()).take(40).collect();
+        if clean.is_empty() {
+            return Err("The name cannot be empty".into());
+        }
+        if index >= self.playlists.len() {
+            return Err("Invalid playlist".into());
+        }
+        if self
+            .playlists
+            .iter()
+            .enumerate()
+            .any(|(i, p)| i != index && p.name.eq_ignore_ascii_case(&clean))
+        {
+            return Err(format!("There is already a playlist called \"{clean}\""));
+        }
+        self.playlists[index].name = clean.clone();
+        Ok(clean)
+    }
+
     pub fn add_entry_to(&mut self, playlist_index: usize, entry: PlaylistEntry) -> bool {
         let Some(pl) = self.playlists.get_mut(playlist_index) else {
             return false;
@@ -777,5 +800,22 @@ mod tests {
         pl.remove_selected();
         assert_eq!(pl.len(), 1);
         assert_eq!(pl.entries()[0].title, "a");
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+
+    #[test]
+    fn rename_validates() {
+        let mut lib = PlaylistLibrary::new();
+        lib.create("Rock".into());
+        assert_eq!(lib.rename(1, "  Mis   favoritas ").unwrap(), "Mis favoritas");
+        assert!(lib.rename(1, "   ").is_err());
+        assert!(lib.rename(1, "library").is_err());
+        assert!(lib.rename(5, "x").is_err());
+        assert_eq!(lib.rename(0, "Todo").unwrap(), "Todo");
+        assert_eq!(lib.names(), vec!["Todo".to_string(), "Mis favoritas".to_string()]);
     }
 }

@@ -103,6 +103,13 @@ impl PlayerStateMachine {
         name
     }
 
+    pub fn rename_playlist(&self, index: usize, name: &str) -> Result<String, String> {
+        let mut lib = self.library.write();
+        let name = lib.rename(index, name)?;
+        let _ = lib.save();
+        Ok(name)
+    }
+
     pub fn delete_playlist(&self, index: usize) -> Result<(), String> {
         let working = self.playlist.read().clone();
         let mut lib = self.library.write();

@@ -2,6 +2,15 @@
 
 Las notas completas de cada versión están en `docs/release-notes/`.
 
+## 0.2.1 — 2026-12-12
+
+- Barras para Normalize (-30 a -5 LUFS) y BPM Sync (40-240 BPM, medio/doble tiempo).
+- Track Info: créditos de etiquetas, MusicBrainz y Wikipedia (opcional); Show in folder.
+- Renombrar playlists; duración en cada fila.
+- Paneles que suben con la ventana principal; botones que se repintan al instante.
+- Botón Settings como toggle; iconos nuevos de Repeat; cursor y repintado al redimensionar.
+- Icono del archivo del programa en el gestor de archivos (Linux).
+
 ## 0.2.0 — 2026-12-11
 
 - Un solo ejecutable (`rustamp tools …` sustituye a `rustamp-tools`).

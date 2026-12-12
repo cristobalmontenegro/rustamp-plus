@@ -27,6 +27,9 @@ done
 sed "s|^Exec=rustamp|Exec=$BIN/rustamp|" "$HERE/rustamp.desktop" > "$DATA/applications/rustamp.desktop"
 command -v update-desktop-database >/dev/null && update-desktop-database "$DATA/applications" || true
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -f -t "$DATA/icons/hicolor" >/dev/null 2>&1 || true
+# Icono también para el archivo en el gestor de archivos (Nautilus, Nemo…).
+command -v gio >/dev/null && gio set -t string "$BIN/rustamp" metadata::custom-icon \
+    "file://$DATA/icons/hicolor/256x256/apps/rustamp.png" 2>/dev/null || true
 
 echo "RustAMP+ instalado en $BIN/rustamp"
 echo "Búscalo en el menú de aplicaciones como \"RustAMP+\"."
