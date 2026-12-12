@@ -317,6 +317,8 @@ pub struct RustampApp {
     lyrics_rx: Option<std::sync::mpsc::Receiver<(PathBuf, Result<Option<rustamp_tools::lyrics::Lyrics>, String>)>>,
     lyrics_error: Option<String>,
     lyrics_online: bool,
+    lyrics_autosave: bool,
+    lyrics_analyze: bool,
     lyrics_offsets: std::collections::BTreeMap<String, i64>,
     /// Contador local de reproducciones y si la pista actual ya contó.
     play_stats: rustamp_core::stats::PlayStats,
@@ -540,6 +542,8 @@ impl RustampApp {
             lyrics_rx: None,
             lyrics_error: None,
             lyrics_online: false,
+            lyrics_autosave: false,
+            lyrics_analyze: false,
             lyrics_offsets: std::collections::BTreeMap::new(),
             play_stats: rustamp_core::stats::PlayStats::load_from(&rustamp_core::stats::PlayStats::path()),
             play_counted: false,
@@ -689,6 +693,8 @@ impl RustampApp {
         self.mix_ms = session.crossfade_ms;
         self.online_enabled = session.online_info;
         self.lyrics_online = session.lyrics_online;
+        self.lyrics_autosave = session.lyrics_autosave;
+        self.lyrics_analyze = session.lyrics_analyze;
         self.lyrics_offsets = session.lyrics_offsets.clone();
         if self.mix_ms == 0 {
             self.mix_enabled = false;
@@ -799,6 +805,8 @@ impl RustampApp {
             crossfade_ms: self.mix_ms,
             online_info: self.online_enabled,
             lyrics_online: self.lyrics_online,
+            lyrics_autosave: self.lyrics_autosave,
+            lyrics_analyze: self.lyrics_analyze,
             lyrics_offsets: self.lyrics_offsets.clone(),
             normalize_enabled: self.normalize_enabled,
             normalize_target_lufs: self.normalize_target_lufs,
@@ -1661,6 +1669,9 @@ impl RustampApp {
                 .windows
                 .iter()
                 .any(|(_, ws)| ws.kind == WinKind::Lyrics && ws.visible),
+            lyrics_online: self.lyrics_online,
+            lyrics_autosave: self.lyrics_autosave,
+            lyrics_analyze: self.lyrics_analyze,
             playback_rate: self.playback_rate,
             reverse_enabled: self.reverse_enabled,
             normalize_enabled: self.normalize_enabled,
@@ -4429,6 +4440,38 @@ impl RustampApp {
                 self.begin_slider(SliderDrag::NormalizeTarget, x, y);
             }
             SkinButton::NormalizeToggle => self.toggle_normalize_enabled(),
+            SkinButton::LyricsOnlineToggle => {
+                self.lyrics_online = !self.lyrics_online;
+                self.status_message = if self.lyrics_online {
+                    "Lyrics: searching LRCLIB online when there are none locally".into()
+                } else {
+                    "Lyrics: offline (only .lrc files and tags)".into()
+                };
+                self.save_session(true);
+                self.dirty_settings = true;
+                self.dirty_lyrics = true;
+            }
+            SkinButton::LyricsExtra(i) => {
+                if !self.lyrics_online {
+                    self.status_message = "Turn on \"Search online\" first".into();
+                } else if i == 0 {
+                    self.lyrics_autosave = !self.lyrics_autosave;
+                    self.status_message = if self.lyrics_autosave {
+                        "Lyrics found online will be saved as .lrc next to the song".into()
+                    } else {
+                        "Lyrics found online are not saved automatically".into()
+                    };
+                } else {
+                    self.lyrics_analyze = !self.lyrics_analyze;
+                    self.status_message = if self.lyrics_analyze {
+                        "Playlist Analyze will also fetch and save lyrics".into()
+                    } else {
+                        "Playlist Analyze: audio only".into()
+                    };
+                }
+                self.save_session(true);
+                self.dirty_settings = true;
+            }
             SkinButton::GaplessMode(on) => {
                 if self.gapless != on {
                     self.gapless = on;
@@ -5299,6 +5342,7 @@ impl RustampApp {
         let progress = rustamp_tools::commands::Progress::default();
         progress.stage("Analizando", total);
         self.batch_progress = Some(progress.clone());
+        let with_lyrics = self.lyrics_online && self.lyrics_analyze;
         std::thread::spawn(move || {
             let mut cache = rustamp_tools::cache::AnalysisCache::load();
             let mut analyzed = 0usize;
@@ -5327,13 +5371,16 @@ impl RustampApp {
                 }
             }
             let _ = cache.save();
-            let summary = if cancelled {
+            let mut summary = if cancelled {
                 format!("Análisis cancelado: {analyzed} de {total} pista(s) analizadas")
             } else if failed == 0 {
                 format!("Análisis completado: {analyzed} pista(s)")
             } else {
                 format!("Análisis completado: {analyzed}/{total} pistas ({failed} sin resultado)")
             };
+            if with_lyrics && !cancelled {
+                summary.push_str(&format!(" · {}", batch_lyrics(&tracks, &cache, &progress)));
+            }
             let _ = tx.send((analyzed, total, Some(summary)));
         });
     }
@@ -6467,7 +6514,30 @@ impl RustampApp {
                 self.lyrics_rx = None;
                 if Some(&path) == self.current_track_path().as_ref() {
                     match result {
-                        Ok(l) => self.lyrics = Some((path, l)),
+                        Ok(l) => {
+                            if self.lyrics_online && self.lyrics_autosave {
+                                if let Some(found) = l.as_ref().filter(|x| {
+                                    x.source == rustamp_tools::lyrics::LyricsSource::Lrclib
+                                        && !x.lines.iter().all(|line| line.text == "(instrumental)")
+                                }) {
+                                    use rustamp_tools::lyrics::AutoSave;
+                                    match rustamp_tools::lyrics::autosave(&path, found) {
+                                        AutoSave::Saved(p) => {
+                                            self.status_message = format!(
+                                                "Lyrics saved: {}",
+                                                p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+                                            )
+                                        }
+                                        AutoSave::ReadOnly => {
+                                            self.status_message = "Lyrics not saved: the folder is read-only".into()
+                                        }
+                                        AutoSave::Failed(e) => self.status_message = format!("Lyrics not saved: {e}"),
+                                        AutoSave::Exists => {}
+                                    }
+                                }
+                            }
+                            self.lyrics = Some((path, l))
+                        }
                         Err(e) => {
                             self.lyrics_error = Some(e);
                             self.lyrics = None;
@@ -7823,4 +7893,52 @@ mod sort_tests {
         o.sort_by(|&a, &b| compare_sort_values(&vals[a], &vals[b], true));
         assert_eq!(o, vec![2, 1, 0]);
     }
+}
+
+
+/// Analyze con letras: busca en LRCLIB las que faltan y las guarda como .lrc
+/// (nunca sobrescribe). Devuelve el resumen.
+fn batch_lyrics(
+    tracks: &[PathBuf],
+    cache: &rustamp_tools::cache::AnalysisCache,
+    progress: &rustamp_tools::commands::Progress,
+) -> String {
+    use rustamp_tools::lyrics::{self, AutoSave};
+    progress.stage("Buscando letras", tracks.len());
+    let (mut saved, mut had, mut missing, mut read_only, mut failed) = (0, 0, 0, 0, 0);
+    for (i, path) in tracks.iter().enumerate() {
+        if progress.is_cancelled() {
+            return format!("letras canceladas ({saved} guardadas)");
+        }
+        progress.set(i);
+        if lyrics::lrc_path(path).exists() || lyrics::load_local(path).is_some() {
+            had += 1;
+            continue;
+        }
+        let duration = cache.get_full(path).map(|f| f.duration_s);
+        let started = std::time::Instant::now();
+        match lyrics::fetch_for_track(path, duration) {
+            Ok(Some(l)) if !l.lines.iter().all(|x| x.text == "(instrumental)") => match lyrics::autosave(path, &l) {
+                AutoSave::Saved(_) => saved += 1,
+                AutoSave::Exists => had += 1,
+                AutoSave::ReadOnly => read_only += 1,
+                AutoSave::Failed(_) => failed += 1,
+            },
+            Ok(_) => missing += 1,
+            Err(_) => failed += 1,
+        }
+        // Amable con LRCLIB: como mucho ~3 consultas por segundo.
+        let spent = started.elapsed();
+        if spent > std::time::Duration::from_millis(20) {
+            std::thread::sleep(std::time::Duration::from_millis(350).saturating_sub(spent));
+        }
+    }
+    let mut out = format!("letras: {saved} guardadas, {had} ya tenían, {missing} sin letra");
+    if read_only > 0 {
+        out.push_str(&format!(", {read_only} en carpetas de solo lectura"));
+    }
+    if failed > 0 {
+        out.push_str(&format!(", {failed} con error"));
+    }
+    out
 }

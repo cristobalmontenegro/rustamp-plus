@@ -20,8 +20,11 @@ pub const PL_H: u32 = 268;
 /// Mismo ancho que la principal y la playlist: se acoplan en columna.
 pub const EQ_W: u32 = MAIN_W;
 pub const EQ_H: u32 = 141;
-pub const SETTINGS_W: u32 = 368;
+pub const SETTINGS_W: u32 = 440;
 pub const SETTINGS_H: u32 = 252;
+/// Settings → Lyrics: filas de interruptores extra.
+const EXTRA_ROW_Y: i32 = 138;
+const EXTRA_ROW_STEP: i32 = 32;
 /// Settings → Mix: y de la barra de crossfade.
 const MIX_SLIDER_Y: i32 = 140;
 /// Fila del control segmentado de Settings (bajo las dos líneas de ayuda).
@@ -931,8 +934,8 @@ impl DarkStudioTheme {
             h: sx(14, s),
             button: SkinButton::Close,
         });
-        // Pestañas: Appearance | Mix | Normalize | BPM Sync | Pitch
-        for index in 0..5 {
+        // Pestañas: Appearance | Mix | Normalize | BPM Sync | Pitch | Lyrics
+        for index in 0..crate::theme::SETTINGS_TABS.len() {
             r.push(HitRegion {
                 x: sx(layout::PAD + index as i32 * 72, s),
                 y: sx(layout::TAB_Y, s),
@@ -989,6 +992,23 @@ impl DarkStudioTheme {
                 button: SkinButton::BpmSyncToggle,
             });
             r.push(Self::settings_slider_hit(SkinButton::BpmSlider, s));
+        } else if tab == 5 {
+            r.push(HitRegion {
+                x: sx(SETTINGS_W as i32 - layout::PAD - 44, s),
+                y: sx(82, s),
+                w: sx(38, s),
+                h: sx(18, s),
+                button: SkinButton::LyricsOnlineToggle,
+            });
+            for i in 0..2 {
+                r.push(HitRegion {
+                    x: sx(layout::PAD, s),
+                    y: sx(EXTRA_ROW_Y + i * EXTRA_ROW_STEP, s),
+                    w: sx(SETTINGS_W as i32 - 2 * layout::PAD, s),
+                    h: sx(26, s),
+                    button: SkinButton::LyricsExtra(i as usize),
+                });
+            }
         } else {
             // Pitch: pitch fijo on/off + transponer + calidad.
             r.push(HitRegion {
@@ -2087,7 +2107,7 @@ impl Theme for DarkStudioTheme {
         self.title_bar_close_only(&mut img, "Settings", s, w);
 
         // Pestañas: Appearance | Mix | Normalize | BPM Sync
-        let tabs = ["Appearance", "Mix", "Normalize", "BPM Sync", "Pitch"];
+        let tabs = crate::theme::SETTINGS_TABS;
         for (index, label) in tabs.iter().enumerate() {
             let tab_bg = if ctx.settings_tab == index { ACCENT } else { PANEL2 };
             let tab_x = su((layout::PAD + index as i32 * 72) as u32, s);
@@ -2218,6 +2238,37 @@ impl Theme for DarkStudioTheme {
                         &mut img,
                         su(layout::PAD as u32, s),
                         su(MIX_SLIDER_Y as u32 + 34 + 16 * i as u32, s),
+                        hint,
+                        image::Rgba(MUTED),
+                        s,
+                    );
+                }
+            }
+            // Interruptores extra (pestaña Lyrics), con el mismo estilo.
+            let extras = crate::theme::settings_extra_toggles(ctx);
+            for (i, (label, on)) in extras.iter().enumerate() {
+                let y = su((EXTRA_ROW_Y + i as i32 * EXTRA_ROW_STEP) as u32, s);
+                Self::rounded_fill(&mut img, su(layout::PAD as u32, s), y, w - 2 * su(layout::PAD as u32, s), su(26, s), su(5, s), PANEL);
+                self.draw(&mut img, su(layout::PAD as u32 + 10, s), y + su(6, s), label, image::Rgba(TEXT), s);
+                let sx0 = w - su(layout::PAD as u32 + 44, s);
+                Self::rounded_fill(&mut img, sx0, y + su(4, s), su(38, s), su(18, s), su(4, s), if *on { ACCENT } else { PANEL2 });
+                self.draw_centered(
+                    &mut img,
+                    sx0,
+                    y + su(7, s),
+                    su(38, s),
+                    if *on { "ON" } else { "OFF" },
+                    image::Rgba(if *on { [18, 20, 26, 255] } else { TEXT }),
+                    s,
+                    ui_font::TextSize::Body,
+                );
+            }
+            if !extras.is_empty() {
+                for (i, hint) in crate::theme::settings_extra_hints(ctx).iter().enumerate() {
+                    self.draw(
+                        &mut img,
+                        su(layout::PAD as u32, s),
+                        su((EXTRA_ROW_Y + 2 * EXTRA_ROW_STEP + 4 + 16 * i as i32) as u32, s),
                         hint,
                         image::Rgba(MUTED),
                         s,

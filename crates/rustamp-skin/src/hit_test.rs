@@ -72,6 +72,10 @@ pub enum SkinButton {
     NormalizeMode(bool),
     /// Mix → sin mezcla: true = gapless, false = pequeño silencio.
     GaplessMode(bool),
+    /// Settings → Lyrics: buscar en LRCLIB.
+    LyricsOnlineToggle,
+    /// Settings → Lyrics: interruptores extra (0 autoguardar, 1 Analyze).
+    LyricsExtra(usize),
     /// Settings → Pitch: barra de transposición (−12…+12 semitonos).
     TransposeSlider,
     /// Settings → Pitch: calidad (0 rápida, 1 normal, 2 alta).

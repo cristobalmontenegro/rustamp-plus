@@ -31,8 +31,10 @@ pub const PL_W: u32 = MAIN_W;
 pub const PL_H: u32 = 268;
 pub const EQ_W: u32 = 275;
 pub const EQ_H: u32 = 102;
-pub const SETTINGS_W: u32 = 368;
+pub const SETTINGS_W: u32 = 440;
 pub const SETTINGS_H: u32 = 252;
+/// Settings → Lyrics: filas de interruptores extra.
+const CLASSIC_EXTRA_Y: i32 = 124;
 /// Settings → Mix: y de la barra de crossfade.
 const CLASSIC_MIX_SLIDER_Y: i32 = 126;
 /// Fila del control segmentado de Settings.
@@ -914,7 +916,7 @@ impl RustampClassicTheme {
             },
         ];
         // Pestañas Appearance | Mix | Normalize | BPM Sync | Pitch
-        for index in 0..5 {
+        for index in 0..crate::theme::SETTINGS_TABS.len() {
             r.push(HitRegion {
                 x: sx(8 + index as i32 * 72, s),
                 y: sx(layout::SET_TAB_Y, s),
@@ -970,6 +972,23 @@ impl RustampClassicTheme {
                 button: SkinButton::BpmSyncToggle,
             });
             r.push(Self::settings_slider_hit(SkinButton::BpmSlider, s));
+        } else if tab == 5 {
+            r.push(HitRegion {
+                x: sx(8, s),
+                y: sx(74, s),
+                w: sx(SETTINGS_W as i32 - 16, s),
+                h: sx(22, s),
+                button: SkinButton::LyricsOnlineToggle,
+            });
+            for i in 0..2 {
+                r.push(HitRegion {
+                    x: sx(8, s),
+                    y: sx(CLASSIC_EXTRA_Y + i * 28, s),
+                    w: sx(SETTINGS_W as i32 - 16, s),
+                    h: sx(22, s),
+                    button: SkinButton::LyricsExtra(i as usize),
+                });
+            }
         } else {
             // Pitch: pitch fijo on/off + transponer + calidad.
             r.push(HitRegion {
@@ -1947,7 +1966,7 @@ impl Theme for RustampClassicTheme {
         self.title_bar(&mut img, "PREFS", s, w, true, false);
 
         // Pestañas: Appearance | Mix | Normalize | BPM Sync
-        let tabs = ["Appearance", "Mix", "Normalize", "BPM Sync", "Pitch"];
+        let tabs = crate::theme::SETTINGS_TABS;
         for (index, label) in tabs.iter().enumerate() {
             let tab_x = 8 + index as i32 * 72;
             Self::button(
@@ -2055,6 +2074,32 @@ impl Theme for RustampClassicTheme {
                         su(8, s),
                         su(CLASSIC_MIX_SLIDER_Y as u32 + 32 + 16 * i as u32, s),
                         &hint.replace('·', "-").replace('→', "->").replace('×', "x"),
+                        image::Rgba(FACE_LT),
+                        s,
+                    );
+                }
+            }
+            let extras = crate::theme::settings_extra_toggles(ctx);
+            for (i, (label, on)) in extras.iter().enumerate() {
+                let y = (CLASSIC_EXTRA_Y + i as i32 * 28) as u32;
+                Self::button(&mut img, su(8, s), su(y, s), su(SETTINGS_W as u32 - 16, s), su(22, s), *on);
+                self.draw(&mut img, su(16, s), su(y + 6, s), label, image::Rgba(TITLE_ACT), s);
+                self.draw(
+                    &mut img,
+                    su(SETTINGS_W - 52, s),
+                    su(y + 6, s),
+                    if *on { "ON" } else { "OFF" },
+                    image::Rgba(if *on { BTN_ON } else { FACE_LT }),
+                    s,
+                );
+            }
+            if !extras.is_empty() {
+                for (i, hint) in crate::theme::settings_extra_hints(ctx).iter().enumerate() {
+                    self.draw(
+                        &mut img,
+                        su(8, s),
+                        su((CLASSIC_EXTRA_Y + 60 + 16 * i as i32) as u32, s),
+                        hint,
                         image::Rgba(FACE_LT),
                         s,
                     );

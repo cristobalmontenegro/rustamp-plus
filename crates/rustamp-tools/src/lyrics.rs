@@ -289,9 +289,83 @@ pub fn save_lrc(track: &Path, lyrics: &Lyrics) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Busca la letra de un archivo en LRCLIB usando sus etiquetas o, si no
+/// tiene, el nombre "Artista - Título".
+pub fn fetch_for_track(track: &Path, duration_s: Option<f64>) -> Result<Option<Lyrics>> {
+    let tags = crate::tags::Tags::read(track).ok();
+    let stem = track.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let (fa, ft) = match stem.split_once(" - ") {
+        Some((a, t)) => (a.trim().to_string(), t.trim().to_string()),
+        None => (String::new(), stem.clone()),
+    };
+    let artist = tags.as_ref().and_then(|t| t.artist.clone()).filter(|a| !a.trim().is_empty()).unwrap_or(fa);
+    let title = tags.as_ref().and_then(|t| t.title.clone()).filter(|t| !t.trim().is_empty()).unwrap_or(ft);
+    let album = tags.as_ref().and_then(|t| t.album.clone());
+    fetch_lrclib(&artist, &title, album.as_deref(), duration_s)
+}
+
+/// Resultado del guardado automático.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AutoSave {
+    Saved(PathBuf),
+    /// Ya había un .lrc: no se toca.
+    Exists,
+    /// Carpeta de solo lectura o sin permiso.
+    ReadOnly,
+    /// Otro error al escribir.
+    Failed(String),
+}
+
+/// Guarda la letra junto a la canción sin sobrescribir nunca, distinguiendo
+/// "ya existe" y "carpeta de solo lectura".
+pub fn autosave(track: &Path, lyrics: &Lyrics) -> AutoSave {
+    let path = lrc_path(track);
+    if path.exists() {
+        return AutoSave::Exists;
+    }
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path);
+    match file {
+        Ok(mut f) => {
+            use std::io::Write;
+            match f.write_all(lyrics.to_lrc().as_bytes()) {
+                Ok(()) => AutoSave::Saved(path),
+                Err(e) => {
+                    drop(f);
+                    let _ = std::fs::remove_file(&path);
+                    AutoSave::Failed(e.to_string())
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => AutoSave::Exists,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(30) => AutoSave::ReadOnly,
+        Err(e) => AutoSave::Failed(e.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autosave_never_overwrites_and_reports_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let track = dir.path().join("A - B.mp3");
+        let l = Lyrics { lines: parse_lrc("[00:01.00]hola").unwrap(), source: LyricsSource::Lrclib };
+        assert_eq!(autosave(&track, &l), AutoSave::Saved(dir.path().join("A - B.lrc")));
+        std::fs::write(dir.path().join("A - B.lrc"), "mine").unwrap();
+        assert_eq!(autosave(&track, &l), AutoSave::Exists);
+        assert_eq!(std::fs::read_to_string(dir.path().join("A - B.lrc")).unwrap(), "mine");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro = dir.path().join("ro");
+            std::fs::create_dir(&ro).unwrap();
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let r = autosave(&ro.join("C - D.mp3"), &l);
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(r, AutoSave::ReadOnly);
+        }
+    }
 
     #[test]
     fn parses_lrc_with_offset_and_multi_stamps() {

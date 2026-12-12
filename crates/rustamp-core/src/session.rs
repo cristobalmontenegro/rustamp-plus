@@ -91,6 +91,10 @@ pub struct SessionState {
     pub online_info: bool,
     /// Buscar letras en LRCLIB (internet). Apagado por defecto.
     pub lyrics_online: bool,
+    /// Guardar como .lrc la letra encontrada en internet (nunca sobrescribe).
+    pub lyrics_autosave: bool,
+    /// Analyze de la playlist también busca letras.
+    pub lyrics_analyze: bool,
     /// Desfase de la letra por pista (ruta → ms).
     pub lyrics_offsets: BTreeMap<String, i64>,
 }
@@ -118,6 +122,8 @@ impl Default for SessionState {
             settings_tab: 0,
             online_info: true,
             lyrics_online: false,
+            lyrics_autosave: false,
+            lyrics_analyze: false,
             lyrics_offsets: BTreeMap::new(),
             windows: BTreeMap::new(),
             track: None,

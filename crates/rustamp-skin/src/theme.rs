@@ -127,6 +127,10 @@ pub struct ThemeContext<'a> {
     pub reverse_open: bool,
     /// Ventana de letras visible.
     pub lyrics_open: bool,
+    /// Settings → Lyrics.
+    pub lyrics_online: bool,
+    pub lyrics_autosave: bool,
+    pub lyrics_analyze: bool,
     // ── Tool state (rendered inside the tool windows) ──────────────────
     /// Current playback rate (1.0 = normal).
     pub playback_rate: f64,
@@ -177,7 +181,37 @@ pub fn settings_toggle(ctx: &ThemeContext<'_>) -> Option<(&'static str, &'static
         2 => Some(("Normalize", "Enabled", ctx.normalize_enabled)),
         3 => Some(("BPM Sync", "Enabled", ctx.bpm_sync_enabled)),
         4 => Some(("Pitch", "Keep pitch when changing speed", ctx.pitch_lock)),
+        5 => Some(("Lyrics", "Search online (LRCLIB)", ctx.lyrics_online)),
         _ => None,
+    }
+}
+
+/// Pestañas de Settings (las mismas en todos los temas).
+pub const SETTINGS_TABS: [&str; 6] = ["Appearance", "Mix", "Normalize", "BPM Sync", "Pitch", "Lyrics"];
+
+/// Interruptores extra debajo del principal (pestaña Lyrics).
+pub fn settings_extra_toggles(ctx: &ThemeContext<'_>) -> Vec<(&'static str, bool)> {
+    match ctx.settings_tab {
+        5 => vec![
+            ("Save .lrc next to the song when found", ctx.lyrics_autosave),
+            ("Playlist Analyze also fetches lyrics", ctx.lyrics_analyze),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Texto de ayuda bajo los interruptores extra.
+pub fn settings_extra_hints(ctx: &ThemeContext<'_>) -> Vec<&'static str> {
+    match ctx.settings_tab {
+        5 if !ctx.lyrics_online => vec![
+            "Both need \"Search online\" ON.",
+            "An existing .lrc is never overwritten.",
+        ],
+        5 => vec![
+            "An existing .lrc is never overwritten;",
+            "read-only folders are skipped with a notice.",
+        ],
+        _ => Vec::new(),
     }
 }
 
@@ -187,6 +221,7 @@ pub fn settings_slider_title(tab: usize) -> &'static str {
         1 => "Duration",
         2 => "Target loudness",
         3 => "Target tempo",
+        5 => "Automatic .lrc files",
         _ => "Transpose",
     }
 }
