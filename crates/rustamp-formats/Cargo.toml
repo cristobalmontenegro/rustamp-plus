@@ -1,0 +1,16 @@
+[package]
+name = "rustamp-formats"
+description = "Formatos extra para RustAMP+: Opus, Monkey's Audio, WavPack y, si hay ffmpeg, WMA"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+symphonia = { workspace = true }
+opus-decoder = "0.1"
+ape-decoder = "0.3"
+wavicle = "=0.1.0"
+
+[dev-dependencies]
+tempfile = "3"

@@ -20,7 +20,7 @@ use crate::tags::{TagEdits, Tags};
 use crate::util;
 
 /// Extensiones de audio que las herramientas procesan.
-pub const AUDIO_EXTS: &[&str] = &["mp3", "flac", "ogg", "oga", "opus", "m4a", "mp4", "aac", "wav", "aiff", "aif", "wv", "ape"];
+pub const AUDIO_EXTS: &[&str] = &["mp3", "flac", "ogg", "oga", "opus", "m4a", "mp4", "aac", "wav", "aiff", "aif", "wv", "ape", "wma"];
 
 /// Carpetas que crea Dedupe dentro de la biblioteca.
 pub const DUPLICATES_DIR: &str = "duplicados";

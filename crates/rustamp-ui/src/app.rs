@@ -5642,7 +5642,7 @@ impl RustampApp {
                     .map(|ext| {
                         matches!(
                             ext.to_ascii_lowercase().as_str(),
-                            "mp3" | "flac" | "ogg" | "oga" | "opus" | "wav" | "m4a" | "aac" | "wma"
+                            "mp3" | "flac" | "ogg" | "oga" | "opus" | "wav" | "m4a" | "aac" | "wma" | "ape" | "wv" | "aiff" | "aif"
                         )
                     })
                     .unwrap_or(false);

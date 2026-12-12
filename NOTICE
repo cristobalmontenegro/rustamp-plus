@@ -13,3 +13,12 @@ Fuente incluida: Silkscreen (Jason Kottke), SIL Open Font License 1.1.
 Las licencias de las bibliotecas de Rust usadas se listan en
 THIRD-PARTY-LICENSES.txt (se genera con scripts/third_party.py y va en cada
 paquete de release).
+
+Formatos extra (crate rustamp-formats), todos en Rust puro, sin nada que
+instalar:
+- opus-decoder (MIT OR Apache-2.0): Opus. El adaptador para Symphonia sigue
+  la estructura de symphonia-adapter-libopus (MIT OR Apache-2.0).
+- ape-decoder (MIT OR Apache-2.0): Monkey's Audio (.ape).
+- wavicle 0.1 (MIT OR Apache-2.0): WavPack (.wv).
+WMA no tiene decodificador libre en Rust: RustAMP+ usa ffmpeg solo si el
+usuario ya lo tiene instalado; no se distribuye.

@@ -9,7 +9,7 @@ use rustamp_core::media_scan::scan_audio_dir;
 use rustamp_core::player::PlayerStateMachine;
 use rustamp_core::playlist::PlaylistEntry;
 
-const AUDIO_FILTER: &[&str] = &["mp3", "flac", "ogg", "wav", "m4a", "aac", "opus", "wma"];
+const AUDIO_FILTER: &[&str] = &["mp3", "flac", "ogg", "wav", "m4a", "aac", "opus", "wma", "ape", "wv", "aiff", "aif"];
 
 pub fn pick_audio_files() -> Option<Vec<PathBuf>> {
     rfd::FileDialog::new()

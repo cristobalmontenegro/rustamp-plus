@@ -97,12 +97,9 @@ impl AudioDecoder {
     pub fn open(location: MediaLocation) -> Result<Self, DecodeError> {
         match location {
             MediaLocation::Local(path) => {
-                let file = std::fs::File::open(&path)?;
-                let mut hint = Hint::new();
-                if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                    hint.with_extension(ext);
-                }
-                Self::from_media_source(Box::new(file), hint)
+                let (source, hint) = rustamp_formats::open(&path)
+                    .map_err(|e| DecodeError::Io(io::Error::other(e.to_string())))?;
+                Self::from_media_source(source, hint)
             }
             MediaLocation::Remote(url) => {
                 let file_id = google_drive::file_id_from_location_url(&url).ok_or_else(|| {
@@ -139,7 +136,7 @@ impl AudioDecoder {
             return Err(DecodeError::UnsupportedCodec);
         }
 
-        let decoder = symphonia::default::get_codecs()
+        let decoder = rustamp_formats::codecs()
             .make(&track.codec_params, &DecoderOptions::default())?;
 
         let spec = track

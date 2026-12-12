@@ -3,7 +3,6 @@
 //! Sustituye a `ffmpeg` como paso previo de BPM, LUFS y huellas: entrega el
 //! audio en trozos de muestras `f32` entrelazadas.
 
-use std::fs::File;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -13,7 +12,6 @@ use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 /// Formato del audio decodificado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,12 +28,8 @@ pub fn decode_file(
     max_seconds: Option<f64>,
     mut on_chunk: impl FnMut(StreamInfo, &[f32]) -> bool,
 ) -> Result<StreamInfo> {
-    let file = File::open(path).with_context(|| format!("no se pudo abrir {}", path.display()))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
-    }
+    let (source, hint) = rustamp_formats::open(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let mss = MediaSourceStream::new(source, Default::default());
     let probed = symphonia::default::get_probe()
         .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
         .with_context(|| format!("formato no reconocido: {}", path.display()))?;
@@ -46,7 +40,7 @@ pub fn decode_file(
         .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
         .context("el archivo no tiene pistas de audio")?;
     let track_id = track.id;
-    let mut decoder = symphonia::default::get_codecs()
+    let mut decoder = rustamp_formats::codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .context("códec no soportado")?;
     let mut info = StreamInfo {

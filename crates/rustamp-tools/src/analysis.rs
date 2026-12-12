@@ -3,7 +3,6 @@
 //! ganancia tipo ReplayGain, tonalidad, silencios, recortes y salud del
 //! archivo, más los datos técnicos del flujo (códec, frecuencia, bits…).
 
-use std::fs::File;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -14,7 +13,6 @@ use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 /// Versión del análisis completo (cambia si cambia el cálculo).
 pub const FULL_ANALYSIS_VERSION: u32 = 1;
@@ -104,13 +102,9 @@ pub fn analyze_full(path: &Path) -> Result<FullAnalysis> {
     use ebur128::{EbuR128, Mode};
 
     let file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let file = File::open(path).with_context(|| format!("no se pudo abrir {}", path.display()))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-    let mut hint = Hint::new();
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    if !ext.is_empty() {
-        hint.with_extension(&ext);
-    }
+    let (source, hint) = rustamp_formats::open(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let mss = MediaSourceStream::new(source, Default::default());
     let probed = symphonia::default::get_probe()
         .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
         .with_context(|| format!("formato no reconocido: {}", path.display()))?;
@@ -122,12 +116,12 @@ pub fn analyze_full(path: &Path) -> Result<FullAnalysis> {
         .context("el archivo no tiene pistas de audio")?;
     let track_id = track.id;
     let params = track.codec_params.clone();
-    let codec = symphonia::default::get_codecs()
+    let codec = rustamp_formats::codecs()
         .get_codec(params.codec)
         .map(|d| d.short_name.to_ascii_uppercase())
         .unwrap_or_else(|| "?".into());
     let declared_frames = params.n_frames;
-    let mut decoder = symphonia::default::get_codecs()
+    let mut decoder = rustamp_formats::codecs()
         .make(&params, &DecoderOptions::default())
         .context("códec no soportado")?;
 

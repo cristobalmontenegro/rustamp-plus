@@ -14,6 +14,7 @@ rustamp-core = { workspace = true }
 rustamp-plugin-host = { workspace = true }
 rustfft = { workspace = true }
 symphonia = { workspace = true }
+rustamp-formats = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "cookies"] }
