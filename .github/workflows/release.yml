@@ -13,6 +13,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Last.fm: la API key de la aplicación se mete al compilar. Si los secretos
+  # no existen quedan vacíos y Last.fm sale "no disponible en esta compilación".
+  LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+  LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
 
 jobs:
   linux:

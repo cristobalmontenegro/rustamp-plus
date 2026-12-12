@@ -918,9 +918,9 @@ impl RustampClassicTheme {
         // Pestañas Appearance | Mix | Normalize | BPM Sync | Pitch
         for index in 0..crate::theme::SETTINGS_TABS.len() {
             r.push(HitRegion {
-                x: sx(8 + index as i32 * 72, s),
+                x: sx(8 + index as i32 * crate::theme::SETTINGS_TAB_STEP, s),
                 y: sx(layout::SET_TAB_Y, s),
-                w: sx(68, s),
+                w: sx(crate::theme::SETTINGS_TAB_W, s),
                 h: sx(20, s),
                 button: SkinButton::SettingsTab(index),
             });
@@ -972,6 +972,11 @@ impl RustampClassicTheme {
                 button: SkinButton::BpmSyncToggle,
             });
             r.push(Self::settings_slider_hit(SkinButton::BpmSlider, s));
+        } else if tab == 6 {
+            for i in 0..4 {
+                let (x, y, w, h) = crate::theme::settings_row_hit(i, i % 2 == 0, 8);
+                r.push(HitRegion { x: sx(x, s), y: sx(y, s), w: sx(w, s), h: sx(h, s), button: SkinButton::ScrobbleRow(i) });
+            }
         } else if tab == 5 {
             r.push(HitRegion {
                 x: sx(8, s),
@@ -1968,23 +1973,68 @@ impl Theme for RustampClassicTheme {
         // Pestañas: Appearance | Mix | Normalize | BPM Sync
         let tabs = crate::theme::SETTINGS_TABS;
         for (index, label) in tabs.iter().enumerate() {
-            let tab_x = 8 + index as i32 * 72;
+            let tab_x = 8 + index as i32 * crate::theme::SETTINGS_TAB_STEP;
             Self::button(
                 &mut img,
                 su(tab_x as u32, s),
                 su(layout::SET_TAB_Y as u32, s),
-                su(68, s),
+                su(crate::theme::SETTINGS_TAB_W as u32, s),
                 su(20, s),
                 ctx.settings_tab == index,
             );
+            let cx = self.centered_caption_x(su(tab_x as u32, s), su(crate::theme::SETTINGS_TAB_W as u32, s), label, s);
             self.draw_caption(
                 &mut img,
-                su(tab_x as u32 + 5, s),
+                cx,
                 su(layout::SET_TAB_Y as u32 + 6, s),
                 label,
                 image::Rgba(TITLE_ACT),
                 s,
             );
+        }
+
+        // Pestañas hechas de filas (Scrobble).
+        let rows = crate::theme::settings_rows(ctx);
+        for (i, row) in rows.iter().enumerate() {
+            use crate::theme::{SETTINGS_ROW_BTN_W, SETTINGS_ROW_H, SETTINGS_ROW_STEP, SETTINGS_ROWS_Y, SettingsRowKind};
+            let y = (SETTINGS_ROWS_Y + i as i32 * SETTINGS_ROW_STEP) as u32;
+            match row.kind {
+                SettingsRowKind::Toggle(on) => {
+                    Self::button(&mut img, su(8, s), su(y, s), su(SETTINGS_W as u32 - 16, s), su(SETTINGS_ROW_H as u32, s), on);
+                    self.draw(&mut img, su(16, s), su(y + 7, s), &row.label, image::Rgba(TITLE_ACT), s);
+                    self.draw(
+                        &mut img,
+                        su(SETTINGS_W - 52, s),
+                        su(y + 7, s),
+                        if on { "ON" } else { "OFF" },
+                        image::Rgba(if on { BTN_ON } else { FACE_LT }),
+                        s,
+                    );
+                }
+                SettingsRowKind::Button(label) => {
+                    self.draw(&mut img, su(16, s), su(y + 7, s), &row.label, image::Rgba(FACE_LT), s);
+                    if !label.is_empty() {
+                        let bx = SETTINGS_W - 8 - SETTINGS_ROW_BTN_W as u32;
+                        Self::button(&mut img, su(bx, s), su(y, s), su(SETTINGS_ROW_BTN_W as u32, s), su(SETTINGS_ROW_H as u32, s), false);
+                        let bxs = self.centered_caption_x(su(bx, s), su(SETTINGS_ROW_BTN_W as u32, s), label, s);
+                        self.draw_caption(&mut img, bxs, su(y + 8, s), label, image::Rgba(TITLE_ACT), s);
+                    }
+                }
+            }
+        }
+        if !rows.is_empty() {
+            use crate::theme::{SETTINGS_ROW_STEP, SETTINGS_ROWS_Y};
+            for (i, hint) in crate::theme::settings_rows_hints(ctx).iter().enumerate() {
+                self.draw(
+                    &mut img,
+                    su(8, s),
+                    su((SETTINGS_ROWS_Y + rows.len() as i32 * SETTINGS_ROW_STEP + 4 + 16 * i as i32) as u32, s),
+                    hint,
+                    image::Rgba(FACE_LT),
+                    s,
+                );
+            }
+            return img;
         }
 
         if let Some((section, toggle_label, enabled)) = crate::theme::settings_toggle(ctx) {

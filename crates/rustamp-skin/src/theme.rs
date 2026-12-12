@@ -131,6 +131,8 @@ pub struct ThemeContext<'a> {
     pub lyrics_online: bool,
     pub lyrics_autosave: bool,
     pub lyrics_analyze: bool,
+    /// Settings → Scrobble.
+    pub scrobble: &'a ScrobbleView,
     // ── Tool state (rendered inside the tool windows) ──────────────────
     /// Current playback rate (1.0 = normal).
     pub playback_rate: f64,
@@ -187,7 +189,65 @@ pub fn settings_toggle(ctx: &ThemeContext<'_>) -> Option<(&'static str, &'static
 }
 
 /// Pestañas de Settings (las mismas en todos los temas).
-pub const SETTINGS_TABS: [&str; 6] = ["Appearance", "Mix", "Normalize", "BPM Sync", "Pitch", "Lyrics"];
+pub const SETTINGS_TABS: [&str; 7] = ["Appearance", "Mix", "Normalize", "BPM Sync", "Pitch", "Lyrics", "Scrobble"];
+/// Paso y ancho (lógicos) de las pestañas de Settings.
+pub const SETTINGS_TAB_STEP: i32 = 61;
+pub const SETTINGS_TAB_W: i32 = 58;
+
+/// Lo que muestra la pestaña Scrobble (lo prepara la app).
+#[derive(Debug, Clone, Default)]
+pub struct ScrobbleView {
+    pub lb_enabled: bool,
+    pub lb_label: String,
+    /// Texto del botón ("" = sin botón).
+    pub lb_button: &'static str,
+    pub lf_available: bool,
+    pub lf_enabled: bool,
+    pub lf_label: String,
+    pub lf_button: &'static str,
+    pub hints: Vec<String>,
+}
+
+/// Fila de una pestaña hecha de filas (Scrobble).
+pub enum SettingsRowKind {
+    Toggle(bool),
+    /// Botón a la derecha ("" = sin botón).
+    Button(&'static str),
+}
+
+pub struct SettingsRow {
+    pub label: String,
+    pub kind: SettingsRowKind,
+}
+
+/// Geometría lógica de las filas (igual en los dos temas).
+pub const SETTINGS_ROWS_Y: i32 = 62;
+pub const SETTINGS_ROW_STEP: i32 = 30;
+pub const SETTINGS_ROW_H: i32 = 24;
+pub const SETTINGS_ROW_BTN_W: i32 = 92;
+
+pub fn settings_rows(ctx: &ThemeContext<'_>) -> Vec<SettingsRow> {
+    if ctx.settings_tab != 6 {
+        return Vec::new();
+    }
+    let v = ctx.scrobble;
+    vec![
+        SettingsRow { label: "ListenBrainz".into(), kind: SettingsRowKind::Toggle(v.lb_enabled) },
+        SettingsRow { label: v.lb_label.clone(), kind: SettingsRowKind::Button(v.lb_button) },
+        SettingsRow {
+            label: if v.lf_available { "Last.fm".into() } else { "Last.fm (not available in this build)".into() },
+            kind: SettingsRowKind::Toggle(v.lf_enabled),
+        },
+        SettingsRow { label: v.lf_label.clone(), kind: SettingsRowKind::Button(v.lf_button) },
+    ]
+}
+
+pub fn settings_rows_hints(ctx: &ThemeContext<'_>) -> Vec<String> {
+    if ctx.settings_tab != 6 {
+        return Vec::new();
+    }
+    ctx.scrobble.hints.clone()
+}
 
 /// Interruptores extra debajo del principal (pestaña Lyrics).
 pub fn settings_extra_toggles(ctx: &ThemeContext<'_>) -> Vec<(&'static str, bool)> {
@@ -225,6 +285,20 @@ pub fn settings_slider_title(tab: usize) -> &'static str {
         _ => "Transpose",
     }
 }
+
+/// Zona (lógica) que se puede pulsar de la fila `i`: la fila entera si es
+/// interruptor, solo el botón si es botón.
+pub fn settings_row_hit(i: usize, toggle: bool, pad: i32) -> (i32, i32, i32, i32) {
+    let y = SETTINGS_ROWS_Y + i as i32 * SETTINGS_ROW_STEP;
+    if toggle {
+        (pad, y, SETTINGS_W_LOGICAL - 2 * pad, SETTINGS_ROW_H)
+    } else {
+        (SETTINGS_W_LOGICAL - pad - SETTINGS_ROW_BTN_W, y, SETTINGS_ROW_BTN_W, SETTINGS_ROW_H)
+    }
+}
+
+/// Ancho lógico de Settings (igual en los dos temas).
+pub const SETTINGS_W_LOGICAL: i32 = 440;
 
 /// Control segmentado (2–4 opciones) de una pestaña de Settings.
 pub struct SettingsSegmented {

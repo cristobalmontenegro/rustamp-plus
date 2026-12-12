@@ -328,6 +328,12 @@ pub struct RustampApp {
     /// Rehacer las playlists inteligentes guardadas cuando lleguen los datos.
     smart_refresh_pending: bool,
     play_counted: bool,
+    /// Scrobbling (ListenBrainz / Last.fm) en su propio hilo.
+    scrobbler: rustamp_tools::scrobble::Scrobbler,
+    scrobble_view: rustamp_skin::theme::ScrobbleView,
+    scrobble_gen: u64,
+    /// Pista actual para el scrobble: (clave, inicio Unix, datos cuando se leyeron).
+    scrobble_current: std::sync::Arc<std::sync::Mutex<Option<(String, u64, Option<rustamp_tools::scrobble::Track>)>>>,
     /// El menú de ordenar muestra el submenú "Smart playlist".
     smart_menu: bool,
     lyrics_scroll: u32,
@@ -555,6 +561,10 @@ impl RustampApp {
             smart_facts_rx: None,
             smart_refresh_pending: true,
             play_counted: false,
+            scrobbler: rustamp_tools::scrobble::Scrobbler::start(rustamp_core::config::AppConfig::config_dir()),
+            scrobble_view: rustamp_skin::theme::ScrobbleView::default(),
+            scrobble_gen: u64::MAX,
+            scrobble_current: Default::default(),
             smart_menu: false,
             lyrics_scroll: 0,
             lyrics_content_h: 0,
@@ -1684,6 +1694,7 @@ impl RustampApp {
             lyrics_online: self.lyrics_online,
             lyrics_autosave: self.lyrics_autosave,
             lyrics_analyze: self.lyrics_analyze,
+            scrobble: &self.scrobble_view,
             playback_rate: self.playback_rate,
             reverse_enabled: self.reverse_enabled,
             normalize_enabled: self.normalize_enabled,
@@ -4452,6 +4463,37 @@ impl RustampApp {
                 self.begin_slider(SliderDrag::NormalizeTarget, x, y);
             }
             SkinButton::NormalizeToggle => self.toggle_normalize_enabled(),
+            SkinButton::ScrobbleRow(i) => {
+                use rustamp_tools::scrobble::{Cmd, Service};
+                let v = &self.scrobble_view;
+                match i {
+                    0 => self.scrobbler.send(Cmd::SetEnabled(Service::ListenBrainz, !v.lb_enabled)),
+                    2 => self.scrobbler.send(Cmd::SetEnabled(Service::LastFm, !v.lf_enabled)),
+                    1 => match v.lb_button {
+                        "Paste token" => {
+                            let tx = self.scrobbler.sender();
+                            self.status_message = "Checking the token with ListenBrainz…".into();
+                            // Nunca leer el portapapeles en el hilo de la interfaz.
+                            let _ = std::thread::Builder::new().name("clipboard".into()).spawn(move || {
+                                let text = arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default();
+                                let _ = tx.send(Cmd::LbToken(text));
+                            });
+                        }
+                        "Disconnect" => self.scrobbler.send(Cmd::Disconnect(Service::ListenBrainz)),
+                        _ => {}
+                    },
+                    _ => match v.lf_button {
+                        "Connect" => {
+                            self.status_message = "Asking Last.fm…".into();
+                            self.scrobbler.send(Cmd::LfConnect);
+                        }
+                        "I allowed it" => self.scrobbler.send(Cmd::LfFinish),
+                        "Disconnect" => self.scrobbler.send(Cmd::Disconnect(Service::LastFm)),
+                        _ => {}
+                    },
+                }
+                self.dirty_settings = true;
+            }
             SkinButton::LyricsOnlineToggle => {
                 self.lyrics_online = !self.lyrics_online;
                 self.status_message = if self.lyrics_online {
@@ -5268,7 +5310,6 @@ impl RustampApp {
             }
         }
         self.analysis_error = None;
-        self.play_counted = false;
         if self.lyrics.as_ref().map(|(p, _)| p) != path.as_ref() {
             self.lyrics = None;
             self.lyrics_rx = None;
@@ -5790,6 +5831,8 @@ impl RustampApp {
                     self.ensure_playlist_visible(index);
                     self.dirty_main = true;
                     self.dirty_playlist = true;
+                    self.play_counted = false;
+                    self.scrobble_track_started();
                     // Info y análisis de la pista nueva (de la caché o en
                     // segundo plano si nunca se analizó).
                     self.refresh_track_info();
@@ -6244,6 +6287,7 @@ impl ApplicationHandler<UiAction> for RustampApp {
         }
         self.poll_lyrics();
         self.maybe_count_play();
+        self.poll_scrobble();
         self.poll_smart();
         if let Some(rx) = self.loudness_rx.as_ref() {
             if let Ok(result) = rx.try_recv() {
@@ -7171,6 +7215,105 @@ impl RustampApp {
             self.play_stats.record(&path, now);
             let _ = self.play_stats.save_to(&rustamp_core::stats::PlayStats::path());
             self.invalidate_smart();
+        }
+        self.scrobble_listen();
+    }
+
+    fn scrobble_on(&self) -> bool {
+        self.scrobble_view.lb_enabled || self.scrobble_view.lf_enabled
+    }
+
+    /// Pista nueva: guarda cuándo empezó y, si hay algún servicio activo,
+    /// lee sus datos y avisa "escuchando ahora" (en otro hilo).
+    fn scrobble_track_started(&mut self) {
+        let Some(key) = self.lyrics_key() else { return };
+        let key = key.to_string_lossy().to_string();
+        if let Ok(mut c) = self.scrobble_current.lock() {
+            *c = Some((key, unix_now(), None));
+        }
+        self.scrobble_fetch_track();
+    }
+
+    /// Lee los datos de la pista actual (si hay algún servicio activo) y
+    /// avisa "escuchando ahora".
+    fn scrobble_fetch_track(&mut self) {
+        if !self.scrobble_on() {
+            return;
+        }
+        let Some(key) = self.lyrics_key().map(|k| k.to_string_lossy().to_string()) else { return };
+        let cue = self.current_cue();
+        let path = self.current_track_path();
+        let dur = *self.state.duration_ms.read();
+        let shared = self.scrobble_current.clone();
+        let tx = self.scrobbler.sender();
+        let _ = std::thread::Builder::new().name("scrobble-track".into()).spawn(move || {
+            use rustamp_tools::scrobble::{Cmd, Track};
+            let track = match cue {
+                Some(t) => Some(Track {
+                    artist: t.artist().unwrap_or("").to_string(),
+                    title: t.title.clone().unwrap_or_default(),
+                    album: t.album.clone(),
+                    duration_s: (t.duration_ms().unwrap_or(dur) / 1000) as u32,
+                }),
+                None => path.and_then(|p| rustamp_tools::scrobble::track_from_file(&p, Some(dur).filter(|d| *d > 0))),
+            };
+            let Some(track) = track else { return };
+            if let Ok(mut c) = shared.lock() {
+                match c.as_mut() {
+                    Some((k, _, t)) if *k == key => *t = Some(track.clone()),
+                    _ => return, // ya cambió de pista
+                }
+            }
+            let _ = tx.send(Cmd::NowPlaying(track));
+        });
+    }
+
+    /// La pista actual contó como escuchada: enviarla (o encolarla).
+    fn scrobble_listen(&mut self) {
+        if !self.scrobble_on() {
+            return;
+        }
+        let Some(key) = self.lyrics_key().map(|k| k.to_string_lossy().to_string()) else { return };
+        let Ok(c) = self.scrobble_current.lock() else { return };
+        if let Some((k, at, Some(track))) = c.as_ref() {
+            if *k == key {
+                self.scrobbler.send(rustamp_tools::scrobble::Cmd::Listen(rustamp_tools::scrobble::Listen {
+                    track: track.clone(),
+                    at: *at,
+                }));
+            }
+        }
+    }
+
+    /// Estado del scrobbling → pestaña Scrobble de Settings y barra de estado.
+    fn poll_scrobble(&mut self) {
+        if let Some(msg) = self.scrobbler.take_message() {
+            self.status_message = msg;
+            self.dirty_main = true;
+        }
+        if let Some(url) = self.scrobbler.take_open_url() {
+            if let Err(e) = crate::reveal::open_url(&url) {
+                self.status_message = format!("Could not open the browser: {e}");
+            }
+        }
+        let st = self.scrobbler.status();
+        if st.generation == self.scrobble_gen {
+            return;
+        }
+        let was_on = self.scrobble_on();
+        self.scrobble_gen = st.generation;
+        self.scrobble_view = scrobble_view(&st);
+        self.dirty_settings = true;
+        // Recién encendido: la pista que ya suena también puede contar.
+        if !was_on && self.scrobble_on() {
+            let missing = self
+                .scrobble_current
+                .lock()
+                .map(|c| c.as_ref().is_some_and(|(_, _, t)| t.is_none()))
+                .unwrap_or(false);
+            if missing {
+                self.scrobble_fetch_track();
+            }
         }
     }
 
@@ -8256,4 +8399,58 @@ fn gather_smart_facts(
         out.push((e, f));
     }
     out
+}
+
+/// Texto de la pestaña Scrobble a partir del estado del scrobbler.
+fn scrobble_view(st: &rustamp_tools::scrobble::Status) -> rustamp_skin::theme::ScrobbleView {
+    // Que no se meta debajo del botón.
+    fn fit(s: String) -> String {
+        const MAX: usize = 38;
+        if s.chars().count() <= MAX {
+            s
+        } else {
+            format!("{}…", s.chars().take(MAX - 1).collect::<String>())
+        }
+    }
+    fn account(user: &Option<String>, err: &Option<String>, queue: usize, reconnect: &'static str) -> (String, &'static str) {
+        let queued = if queue > 0 { format!(" · {queue} queued") } else { String::new() };
+        match (user, err) {
+            (Some(u), Some(e)) if e.starts_with("will retry") => (format!("{u}{queued} · {e}"), "Disconnect"),
+            (Some(u), Some(e)) => (format!("{u}: {e}"), reconnect),
+            (Some(u), None) => (format!("Connected as {u}{queued}"), "Disconnect"),
+            (None, Some(e)) => (e.clone(), reconnect),
+            (None, None) => (String::new(), reconnect),
+        }
+    }
+    let (mut lb_label, lb_button) = account(&st.lb_user, &st.lb_error, st.lb_queue, "Paste token");
+    if lb_label.is_empty() {
+        lb_label = "Not connected: copy your token, then".into();
+    }
+    let (lf_label, lf_button) = if !st.lf_available {
+        ("Needs the app's Last.fm API key".to_string(), "")
+    } else if st.lf_waiting {
+        ("Allow RustAMP+ in the browser, then".to_string(), "I allowed it")
+    } else {
+        let (l, b) = account(&st.lf_user, &st.lf_error, st.lf_queue, "Connect");
+        (if l.is_empty() { "Not connected".to_string() } else { l }, b)
+    };
+    let mut hints = Vec::new();
+    if st.lb_user.is_none() {
+        hints.push("ListenBrainz token: listenbrainz.org/settings".to_string());
+    }
+    hints.push(match &st.last_ok {
+        Some(t) => fit(format!("Last sent: {t}")),
+        None => "Tracks over 30 s count at half (or 4 min).".to_string(),
+    });
+    hints.push("OFF = nothing is sent. Offline plays wait in a queue.".to_string());
+    rustamp_skin::theme::ScrobbleView {
+        lb_enabled: st.lb_enabled,
+        lb_label: fit(lb_label),
+        lb_button,
+        lf_available: st.lf_available,
+        lf_enabled: st.lf_enabled,
+        lf_label: fit(lf_label),
+        lf_button,
+        hints,
+    }
 }

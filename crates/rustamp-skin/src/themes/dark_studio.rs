@@ -937,9 +937,9 @@ impl DarkStudioTheme {
         // Pestañas: Appearance | Mix | Normalize | BPM Sync | Pitch | Lyrics
         for index in 0..crate::theme::SETTINGS_TABS.len() {
             r.push(HitRegion {
-                x: sx(layout::PAD + index as i32 * 72, s),
+                x: sx(layout::PAD + index as i32 * crate::theme::SETTINGS_TAB_STEP, s),
                 y: sx(layout::TAB_Y, s),
-                w: sx(68, s),
+                w: sx(crate::theme::SETTINGS_TAB_W, s),
                 h: sx(layout::TAB_H, s),
                 button: SkinButton::SettingsTab(index),
             });
@@ -992,6 +992,11 @@ impl DarkStudioTheme {
                 button: SkinButton::BpmSyncToggle,
             });
             r.push(Self::settings_slider_hit(SkinButton::BpmSlider, s));
+        } else if tab == 6 {
+            for i in 0..4 {
+                let (x, y, w, h) = crate::theme::settings_row_hit(i, i % 2 == 0, layout::PAD);
+                r.push(HitRegion { x: sx(x, s), y: sx(y, s), w: sx(w, s), h: sx(h, s), button: SkinButton::ScrobbleRow(i) });
+            }
         } else if tab == 5 {
             r.push(HitRegion {
                 x: sx(SETTINGS_W as i32 - layout::PAD - 44, s),
@@ -2110,12 +2115,13 @@ impl Theme for DarkStudioTheme {
         let tabs = crate::theme::SETTINGS_TABS;
         for (index, label) in tabs.iter().enumerate() {
             let tab_bg = if ctx.settings_tab == index { ACCENT } else { PANEL2 };
-            let tab_x = su((layout::PAD + index as i32 * 72) as u32, s);
+            let tab_x = su((layout::PAD + index as i32 * crate::theme::SETTINGS_TAB_STEP) as u32, s);
+            let tab_w = su(crate::theme::SETTINGS_TAB_W as u32, s);
             Self::rounded_fill(
                 &mut img,
                 tab_x,
                 su(layout::TAB_Y as u32, s),
-                su(68, s),
+                tab_w,
                 su(layout::TAB_H as u32, s),
                 su(4, s),
                 tab_bg,
@@ -2124,7 +2130,7 @@ impl Theme for DarkStudioTheme {
                 &mut img,
                 tab_x,
                 su(layout::TAB_Y as u32 + 5, s),
-                su(68, s),
+                tab_w,
                 label,
                 image::Rgba(if ctx.settings_tab == index {
                     [18, 20, 26, 255]
@@ -2134,6 +2140,56 @@ impl Theme for DarkStudioTheme {
                 s,
                 ui_font::TextSize::Caption,
             );
+        }
+
+        // Pestañas hechas de filas (Scrobble).
+        let rows = crate::theme::settings_rows(ctx);
+        for (i, row) in rows.iter().enumerate() {
+            use crate::theme::{SETTINGS_ROW_BTN_W, SETTINGS_ROW_H, SETTINGS_ROW_STEP, SETTINGS_ROWS_Y, SettingsRowKind};
+            let y = su((SETTINGS_ROWS_Y + i as i32 * SETTINGS_ROW_STEP) as u32, s);
+            let rh = su(SETTINGS_ROW_H as u32, s);
+            let pad = su(layout::PAD as u32, s);
+            match row.kind {
+                SettingsRowKind::Toggle(on) => {
+                    Self::rounded_fill(&mut img, pad, y, w - 2 * pad, rh, su(5, s), PANEL);
+                    self.draw(&mut img, pad + su(10, s), y + su(5, s), &row.label, image::Rgba(TEXT), s);
+                    let sx0 = w - su(layout::PAD as u32 + 44, s);
+                    Self::rounded_fill(&mut img, sx0, y + su(3, s), su(38, s), su(18, s), su(4, s), if on { ACCENT } else { PANEL2 });
+                    self.draw_centered(
+                        &mut img,
+                        sx0,
+                        y + su(6, s),
+                        su(38, s),
+                        if on { "ON" } else { "OFF" },
+                        image::Rgba(if on { [18, 20, 26, 255] } else { TEXT }),
+                        s,
+                        ui_font::TextSize::Body,
+                    );
+                }
+                SettingsRowKind::Button(label) => {
+                    self.draw(&mut img, pad + su(10, s), y + su(5, s), &row.label, image::Rgba(MUTED), s);
+                    if !label.is_empty() {
+                        let bw = su(SETTINGS_ROW_BTN_W as u32, s);
+                        let bx = w - pad - bw;
+                        Self::rounded_fill(&mut img, bx, y, bw, rh, su(4, s), PANEL2);
+                        self.draw_centered(&mut img, bx, y + su(6, s), bw, label, image::Rgba(TEXT), s, ui_font::TextSize::Body);
+                    }
+                }
+            }
+        }
+        if !rows.is_empty() {
+            use crate::theme::{SETTINGS_ROW_STEP, SETTINGS_ROWS_Y};
+            for (i, hint) in crate::theme::settings_rows_hints(ctx).iter().enumerate() {
+                self.draw(
+                    &mut img,
+                    su(layout::PAD as u32, s),
+                    su((SETTINGS_ROWS_Y + rows.len() as i32 * SETTINGS_ROW_STEP + 4 + 16 * i as i32) as u32, s),
+                    hint,
+                    image::Rgba(MUTED),
+                    s,
+                );
+            }
+            return img;
         }
 
         if let Some((section, toggle_label, enabled)) = crate::theme::settings_toggle(ctx) {

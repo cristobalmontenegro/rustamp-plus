@@ -21,6 +21,7 @@ pub mod plan;
 pub mod loudness;
 pub mod mb;
 pub mod lyrics;
+pub mod scrobble;
 pub mod util;
 
 use anyhow::{Context, Result};
