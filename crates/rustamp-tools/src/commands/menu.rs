@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 
-use crate::cli::OrganizeBy;
+
 use crate::commands::{self, Ctx};
 
 pub fn run(ctx: &Ctx) -> Result<()> {
@@ -46,9 +46,9 @@ pub fn run(ctx: &Ctx) -> Result<()> {
         };
 
         let result = match choice {
-            0 => commands::rename::run(ctx),
-            1 => commands::complete::run(ctx),
-            2 => commands::dedupe::run(ctx, false),
+            0 => crate::run_planned(ctx, crate::plan::ToolKind::Rename, opts(ctx), ask_apply(ctx)?),
+            1 => crate::run_planned(ctx, crate::plan::ToolKind::Complete, opts(ctx), ask_apply(ctx)?),
+            2 => crate::run_planned(ctx, crate::plan::ToolKind::Dedupe, opts(ctx), ask_apply(ctx)?),
             3 => organize_menu(ctx),
             4 => commands::download::run(ctx, None, None),
             5 => commands::config::run(ctx),
@@ -87,12 +87,12 @@ fn organize_menu(ctx: &Ctx) -> Result<()> {
         .interact()?;
 
     match choice {
-        0 => commands::organize::run(ctx, OrganizeBy::Decade),
-        1 => commands::organize::run(ctx, OrganizeBy::Genre),
-        2 => commands::organize::run(ctx, OrganizeBy::Bpm),
-        3 => commands::organize::run(ctx, OrganizeBy::Artist),
-        4 => commands::organize::run(ctx, OrganizeBy::Album),
-        5 => commands::organize::consolidate(ctx),
+        0 => organize(ctx, crate::plan::OrganizeMode::Decade),
+        1 => organize(ctx, crate::plan::OrganizeMode::Genre),
+        2 => { println!("Organizar por BPM ya no está disponible."); Ok(()) }
+        3 => organize(ctx, crate::plan::OrganizeMode::Artist),
+        4 => organize(ctx, crate::plan::OrganizeMode::ArtistAlbum),
+        5 => crate::run_planned(ctx, crate::plan::ToolKind::Consolidate, opts(ctx), ask_apply(ctx)?),
         _ => Ok(()),
     }
 }
@@ -104,4 +104,20 @@ fn wait_for_enter() {
     );
     let mut line = String::new();
     let _ = std::io::stdin().read_line(&mut line);
+}
+
+fn opts(ctx: &Ctx) -> crate::plan::ToolOptions {
+    crate::plan::ToolOptions { recursive: ctx.recursive, ..Default::default() }
+}
+
+/// En el menú siempre se muestra primero la lista de cambios y luego se
+/// pregunta si aplicarlos (con -y solo se simula).
+fn ask_apply(ctx: &Ctx) -> Result<bool> {
+    Ok(!ctx.yes)
+}
+
+fn organize(ctx: &Ctx, mode: crate::plan::OrganizeMode) -> Result<()> {
+    let mut o = opts(ctx);
+    o.organize = mode;
+    crate::run_planned(ctx, crate::plan::ToolKind::Organize, o, ask_apply(ctx)?)
 }

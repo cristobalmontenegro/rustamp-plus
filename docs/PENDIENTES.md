@@ -1,5 +1,7 @@
 # RustAMP+ - Pendientes
 
+> **Regla de interfaz del usuario:** "si necesita escalas piensa usar barra como en las otras funciones, debemos dejar las cosas homogéneas" → ver [GUIA-UI.md](GUIA-UI.md).
+
 Este proyecto fusiona el reproductor Winamp‑alegre de RustAMP con las herramientas de gestión de biblioteca de MusicManager.
 
 ## 🌙 Ronda 2026-12-10/11 — pedidos del usuario (lista maestra)
@@ -150,6 +152,24 @@ Entre comillas, las palabras del usuario.
 - [x] Binarios de release Linux x86_64 — **`dist/rustamp` (20 MB) + `dist/rustamp-tools` (6.4 MB)** vía `empaquetar.sh`
 - [x] GUI arranca en Linux (X11 verificado: crea Main/Playlist/Eq y las 6 ventanas de herramientas)
 - [ ] Windows (x86_64-pc-windows-msvc): compilación local no disponible aquí; validado solo por CI
+
+## 🌙 Ronda 2026-12-12 (2) — tras probar la 0.2.1
+
+| # | Pedido (palabras del usuario) | Estado |
+|---|---|---|
+| 34 | "playlist debería permitirme ordenar por bpm, o por nombre, o por duración... si cambio el orden de una playlist, como la grabo con el mismo nombre?" | ⏳ |
+| 35 | "al hacer doble clic sobre el arte del album, debería permitir verlo más grande" | ⏳ |
+| 36 | "cuando está activado mix crossfade y pongo siguiente canción debería respetar el crossfade… cuando el crossfade está activado y pongo para atrás no debe ir al comienzo de la canción sino directo a la canción anterior" | ⏳ |
+| 37 | "Tools se ve medio raro tiene texto montado, y no es claro como funciona eso... rename, que rename hace?… debe ir avisando las cosas, claramente, paso a paso… si es necesario un panel adicional para estas herramientas, deberías considerarlo" (eligió: panel aparte con vista previa, confirmación y deshacer) | ⏳ |
+| 38 | "el replaygain no es lo mismo que normalize?" → "si esta bueno" (Normalize por pista o por álbum, leyendo etiquetas ReplayGain) | ⏳ |
+| 39 | "alguna idea que robar/copiar a otros reproductores open source? Esto desde tools... quizás conversión entre formatos, lectura de distintos formatos?" → "creo todas las ideas son buenas, siempre que el usuario tenga el control / lo que corresponda a tools dejarlo ahí..." (conversión de formatos, gapless, playlists inteligentes, scrobbling, más formatos/CUE) | ⏳ |
+| 40 | "para lyrics debería haber otra pantallita que activas/desactivas, y si claro sincronizada sería bueno!" | ⏳ |
+| 41 | "editor de etiquetas en tools, misma estrategia que el usuario tenga todo el control, mostrar advertencias en caso que se requiera..." | ⏳ |
+| 42 | "completa eso, te dejo trabajando / compila, push, commit, release / quedate trabajando hasta terminar" | ⏳ |
+| 43 | "pitch constant eso creo no sirve?" | ⏳ |
+| 44 | "un boton para activar desactivar bmpsync desde el reproductor principal hay que agregar, sería solo un icono" | ⏳ |
+| 45 | "eso del pitch constant, hay algo que se deba ajustar, si es así debería ir en settings como el resto de funciones..." | ⏳ |
+| 46 | "ok, si necesita escalas piensa usar barra como en las otras funciones, debemos dejar las cosas homogéneas" (regla general: ver docs/GUIA-UI.md) | ⏳ |
 
 ## 3️⃣ Publicación
 

@@ -19,6 +19,7 @@ rustamp-core = { workspace = true }
 rustamp-skin = { workspace = true }
 rustamp-tools = { workspace = true }
 serde_json = { workspace = true }
+serde = { workspace = true }
 toml = { workspace = true }
 softbuffer = { workspace = true }
 tracing = { workspace = true }
@@ -29,3 +30,6 @@ walkdir = "2"
 # Solo para marcar los paneles como "transitorios" de la ventana principal
 # (WM_TRANSIENT_FOR): así el gestor de ventanas los sube junto a ella.
 x11rb = "0.13"
+
+[dev-dependencies]
+tempfile = "3"

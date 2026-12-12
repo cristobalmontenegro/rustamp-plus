@@ -415,7 +415,7 @@ fn folder_glyph(img: &mut RgbaImage, x: u32, y: u32, w: u32, h: u32, c: [u8; 4])
 }
 
 /// Parte un texto en líneas que caben en `max_w`.
-fn wrap(face: ui_font::UiTypeface, text: &str, px: f32, max_w: u32) -> Vec<String> {
+pub(crate) fn wrap(face: ui_font::UiTypeface, text: &str, px: f32, max_w: u32) -> Vec<String> {
     let mut lines = Vec::new();
     for para in text.lines() {
         let mut cur = String::new();
@@ -459,7 +459,7 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 /// Recorta por la derecha con "…" para que quepa en `max_w`.
-fn fit(face: ui_font::UiTypeface, text: &str, px: f32, max_w: u32) -> String {
+pub(crate) fn fit(face: ui_font::UiTypeface, text: &str, px: f32, max_w: u32) -> String {
     if ui_font::measure_text(face, text, px) as u32 <= max_w {
         return text.to_string();
     }
@@ -476,7 +476,7 @@ fn fit(face: ui_font::UiTypeface, text: &str, px: f32, max_w: u32) -> String {
 }
 
 /// Recorta por la izquierda (rutas: se ve el final, el nombre del archivo).
-fn fit_left(face: ui_font::UiTypeface, text: &str, px: f32, max_w: u32) -> String {
+pub(crate) fn fit_left(face: ui_font::UiTypeface, text: &str, px: f32, max_w: u32) -> String {
     if ui_font::measure_text(face, text, px) as u32 <= max_w {
         return text.to_string();
     }

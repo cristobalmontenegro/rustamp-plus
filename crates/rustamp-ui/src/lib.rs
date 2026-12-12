@@ -5,6 +5,7 @@ pub mod dialog;
 pub mod dock;
 pub mod media;
 pub mod track_info;
+pub mod tools_panel;
 mod reveal;
 #[cfg(target_os = "linux")]
 mod x11_group;

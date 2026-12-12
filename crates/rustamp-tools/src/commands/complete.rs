@@ -85,6 +85,17 @@ fn build_client() -> Result<Client> {
         .context("no se pudo crear el cliente HTTP")
 }
 
+/// Cliente HTTP para MusicBrainz / CoverArt (para la vista previa de Tools).
+pub fn client() -> Result<Client> {
+    build_client()
+}
+
+/// Calcula los datos que faltan en el archivo SIN escribir nada: solo
+/// rellena campos vacíos (nunca sobrescribe). Lo usa la vista previa de Tools.
+pub fn propose(client: &Client, path: &Path) -> Result<TagEdits> {
+    Ok(compute_edits(client, path)?.0)
+}
+
 /// Devuelve `true` si encontró (o simularía) cambios.
 fn complete_one(client: &Client, path: &Path, ctx: &Ctx) -> Result<bool> {
     println!(
@@ -92,6 +103,32 @@ fn complete_one(client: &Client, path: &Path, ctx: &Ctx) -> Result<bool> {
         console::style("🔎").cyan(),
         ctx.relative(path)
     );
+    let (edits, changes) = compute_edits(client, path)?;
+    if changes == 0 {
+        println!(
+            "   {} el archivo ya tiene los datos necesarios",
+            console::style("✨").dim()
+        );
+        return Ok(false);
+    }
+
+    if ctx.dry_run {
+        println!(
+            "   {} se aplicarían {changes} cambio(s) (dry-run)",
+            console::style("·").cyan()
+        );
+        return Ok(true);
+    }
+
+    tags::write_edits(path, &edits)?;
+    println!(
+        "   {} {changes} cambio(s) guardados",
+        console::style("✓").green()
+    );
+    Ok(true)
+}
+
+fn compute_edits(client: &Client, path: &Path) -> Result<(TagEdits, usize)> {
 
     let tags = Tags::read(path)?;
     let mut edits = TagEdits::default();
@@ -137,28 +174,7 @@ fn complete_one(client: &Client, path: &Path, ctx: &Ctx) -> Result<bool> {
         }
     }
 
-    if changes == 0 {
-        println!(
-            "   {} el archivo ya tiene los datos necesarios",
-            console::style("✨").dim()
-        );
-        return Ok(false);
-    }
-
-    if ctx.dry_run {
-        println!(
-            "   {} se aplicarían {changes} cambio(s) (dry-run)",
-            console::style("·").cyan()
-        );
-        return Ok(true);
-    }
-
-    tags::write_edits(path, &edits)?;
-    println!(
-        "   {} {changes} cambio(s) guardados",
-        console::style("✓").green()
-    );
-    Ok(true)
+    Ok((edits, changes))
 }
 
 /// Consulta MusicBrainz y CoverArt Archive y rellena `edits`.

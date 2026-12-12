@@ -16,9 +16,14 @@ pub struct Cli {
     #[arg(short, long, global = true, value_name = "DIR")]
     pub path: Option<PathBuf>,
 
-    /// Muestra lo que se haría sin tocar archivos.
+    /// Solo muestra lo que se haría (es lo predeterminado: no toca archivos).
     #[arg(long, global = true)]
     pub dry_run: bool,
+
+    /// Aplica los cambios mostrados (pide confirmación salvo con -y).
+    /// Cada cambio queda en el historial y se puede deshacer con `undo`.
+    #[arg(long, global = true, conflicts_with = "dry_run")]
+    pub apply: bool,
 
     /// Incluye también los MP3 de las subcarpetas.
     #[arg(short = 'r', long, global = true)]
@@ -36,22 +41,29 @@ pub struct Cli {
 pub enum Command {
     /// Menú interactivo (por defecto).
     Menu,
-    /// Renombra a "Artista - Título.mp3" leyendo etiquetas.
+    /// Renombra a "Artista - Título.ext" leyendo etiquetas.
     Rename,
     /// Clasifica los MP3 en carpetas.
     Organize {
         #[arg(value_enum, default_value_t = OrganizeBy::Artist)]
         by: OrganizeBy,
     },
-    /// Mueve todos los MP3 del árbol a la raíz y borra carpetas vacías.
-    Consolidate,
+    /// Mueve todos los archivos del árbol a la carpeta elegida.
+    Consolidate {
+        /// Borra también las carpetas que queden vacías.
+        #[arg(long)]
+        remove_empty: bool,
+    },
     /// Completa metadatos con MusicBrainz y CoverArt Archive.
     Complete,
-    /// Busca duplicados perceptuales con Chromaprint + AcoustID.
+    /// Busca duplicados (copias exactas y huella acústica) y aparta las copias.
     Dedupe {
-        /// Omite la comparación manual y salta los pares con diferencias.
+        /// Consulta también AcoustID (internet).
         #[arg(long)]
-        automatic: bool,
+        online: bool,
+        /// Aparta también los archivos ilegibles a danados/.
+        #[arg(long)]
+        damaged: bool,
         /// Escribe un informe JSON sin mover archivos, para revisarlo en la GUI.
         #[arg(long, value_name = "ARCHIVO")]
         report: Option<PathBuf>,
@@ -68,6 +80,10 @@ pub enum Command {
     Config,
     /// Comprueba las dependencias externas.
     Deps,
+    /// Lista las ejecuciones guardadas (para deshacer).
+    History,
+    /// Deshace una ejecución del historial (por su id, ver `history`).
+    Undo { id: String },
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, Eq, PartialEq)]

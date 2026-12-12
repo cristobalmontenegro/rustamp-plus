@@ -25,6 +25,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = "3"
+dirs = { workspace = true }
 urlencoding = "2"
 walkdir = "2"
 symphonia = { workspace = true }

@@ -26,6 +26,9 @@ pub const SETTINGS_H: u32 = 252;
 const MIX_SLIDER_Y: i32 = 140;
 pub const TOOLS_W: u32 = 420;
 pub const TOOLS_H: u32 = 320;
+/// Panel de herramientas (más grande: lista, vista previa, historial).
+pub const TOOLS_PANEL_W: u32 = 740;
+pub const TOOLS_PANEL_H: u32 = 540;
 /// Alto de la ventana Track Info.
 pub const INFO_H: u32 = 460;
 
@@ -872,49 +875,22 @@ impl DarkStudioTheme {
     /// Hit regions for the Tools window (library actions).
     fn tools_window_hits(scale: u32) -> Vec<HitRegion> {
         let s = scale.max(1);
-        let mut r = Vec::new();
-        r.push(HitRegion {
-            x: 0,
-            y: 0,
-            w: sx(TOOLS_W as i32 - 28, s),
-            h: sx(layout::TITLE_BAR_H, s),
-            button: SkinButton::TitleDrag,
-        });
-        r.push(HitRegion {
-            x: sx(TOOLS_W as i32 - 22, s),
-            y: sx(4, s),
-            w: sx(16, s),
-            h: sx(14, s),
-            button: SkinButton::Close,
-        });
-        let pad = sx(tools_window::PAD as i32, s);
-        let btn_w = sx(tools_window::BTN_W as i32, s);
-        let btn_h = sx(tools_window::BTN_H as i32, s);
-        let gap = sx(tools_window::GAP as i32, s);
-        let row_y = sx(tools_window::ROW_Y as i32, s);
-        for (index, _) in LIBRARY_ACTIONS.iter().enumerate() {
-            let col = (index % 3) as i32;
-            let row = (index / 3) as i32;
-            r.push(HitRegion {
-                x: pad + (btn_w + gap) * col,
-                y: row_y + (btn_h + gap) * row,
-                w: btn_w,
-                h: btn_h,
-                button: SkinButton::LibraryAction(index),
-            });
-        }
-        // Botón "Choose" (a la derecha de la ruta).
-        let root_y = sx(tools_window::ROOT_Y as i32, s);
-        let choose_w = sx(86, s);
-        let choose_x = sx(TOOLS_W as i32 - 2 * tool::PAD as i32, s) - choose_w;
-        r.push(HitRegion {
-            x: choose_x,
-            y: root_y - sx(3, s),
-            w: choose_w,
-            h: sx(tools_window::BTN_H as i32, s),
-            button: SkinButton::ChooseLibraryFolder,
-        });
-        r
+        vec![
+            HitRegion {
+                x: 0,
+                y: 0,
+                w: sx(TOOLS_PANEL_W as i32 - 28, s),
+                h: sx(layout::TITLE_BAR_H, s),
+                button: SkinButton::TitleDrag,
+            },
+            HitRegion {
+                x: sx(TOOLS_PANEL_W as i32 - 22, s),
+                y: sx(4, s),
+                w: sx(16, s),
+                h: sx(14, s),
+                button: SkinButton::Close,
+            },
+        ]
     }
 
     fn settings_hits(tab: usize, scale: u32) -> Vec<HitRegion> {
@@ -1027,7 +1003,8 @@ impl Theme for DarkStudioTheme {
             WindowKind::Eq => (su(EQ_W, s), su(EQ_H, s)),
             WindowKind::Settings => (su(SETTINGS_W, s), su(SETTINGS_H, s)),
             WindowKind::Analysis => (su(TOOLS_W, s), su(INFO_H, s)),
-            WindowKind::Tools | WindowKind::Speed | WindowKind::Reverse => (su(TOOLS_W, s), su(TOOLS_H, s)),
+            WindowKind::Tools => (su(TOOLS_PANEL_W, s), su(TOOLS_PANEL_H, s)),
+            WindowKind::Speed | WindowKind::Reverse => (su(TOOLS_W, s), su(TOOLS_H, s)),
         }
     }
     fn playlist_visible_rows(&self) -> usize {
@@ -1917,72 +1894,12 @@ impl Theme for DarkStudioTheme {
     }
 
     fn paint_tools(&mut self, ctx: &ThemeContext<'_>) -> RgbaImage {
+        // Solo el marco: el contenido lo pinta el panel de herramientas
+        // (rustamp-ui/tools_panel.rs) con el estilo de este tema.
         let s = ctx.scale.max(1);
         let (w, h) = self.window_size(WindowKind::Tools, s);
         let mut img = RgbaImage::from_pixel(w, h, image::Rgba(BG));
-        self.title_bar_close_only(&mut img, "Music Library Tools", s, w);
-
-        let pad = su(tools_window::PAD, s);
-        let btn_w = su(tools_window::BTN_W, s);
-        let btn_h = su(tools_window::BTN_H, s);
-        let gap = su(tools_window::GAP, s);
-        let row_y = su(tools_window::ROW_Y, s);
-
-        // 3 acciones por fila.
-        for (index, label) in LIBRARY_ACTIONS.iter().enumerate() {
-            let col = (index % 3) as u32;
-            let row = (index / 3) as u32;
-            let x = pad + (btn_w + gap) * col;
-            let y = row_y + (btn_h + gap) * row;
-            self.tool_button(&mut img, x, y, btn_w, btn_h, label, false, s);
-        }
-
-        // Carpeta de la biblioteca + última salida.
-        let root_y = su(tools_window::ROOT_Y, s);
-        self.draw(
-            &mut img,
-            pad,
-            root_y,
-            "Folder:",
-            image::Rgba(MUTED),
-            s,
-        );
-        let root = ctx.tools_root;
-        let shown = if root.len() > 46 {
-            format!("…{}", &root[root.len().saturating_sub(45)..])
-        } else {
-            root.to_string()
-        };
-        let choose_w = su(86, s);
-        let choose_x = w.saturating_sub(pad + choose_w);
-        let path_x = pad + su(56, s);
-        let path_w = choose_x.saturating_sub(path_x + su(6, s));
-        self.draw_clipped(&mut img, path_x, root_y, path_w, &shown, image::Rgba(TEXT), s);
-        self.tool_button(
-            &mut img,
-            choose_x,
-            root_y.saturating_sub(su(3, s)),
-            choose_w,
-            su(tools_window::BTN_H, s),
-            "Choose",
-            false,
-            s,
-        );
-
-        let output_y = su(tools_window::OUTPUT_Y, s);
-        self.draw(
-            &mut img,
-            pad,
-            output_y,
-            if ctx.tools_running { "Working…" } else { "Status:" },
-            image::Rgba(MUTED),
-            s,
-        );
-        let output = ctx.tools_output;
-        let out_x = pad + su(56, s);
-        let out_w = w.saturating_sub(out_x + pad);
-        self.draw_clipped(&mut img, out_x, output_y, out_w, output, image::Rgba(TEXT), s);
-
+        self.title_bar_close_only(&mut img, "Herramientas de biblioteca", s, w);
         img
     }
 

@@ -415,6 +415,8 @@ pub struct RustampApp {
     batch_analysis_rx: Option<Receiver<(usize, usize, Option<String>)>>,
     /// Carpeta sobre la que operan las acciones de la biblioteca (Tools).
     tools_root: PathBuf,
+    /// Panel de herramientas (simular → confirmar → aplicar → deshacer).
+    tools_panel: crate::tools_panel::ToolsPanel,
     /// Salida de la última acción de biblioteca ejecutada.
     tools_output: String,
     /// Acción de biblioteca en curso (hilo aparte).
@@ -550,6 +552,11 @@ impl RustampApp {
                 .unwrap_or_else(|_| {
                     dirs::audio_dir().unwrap_or_else(|| PathBuf::from("."))
                 }),
+            tools_panel: crate::tools_panel::ToolsPanel::new(
+                std::env::var("RUSTAMP_LIBRARY")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|_| dirs::audio_dir().unwrap_or_else(|| PathBuf::from("."))),
+            ),
             tools_output: "Ready".into(),
             tools_running: false,
             tools_result_rx: None,
@@ -851,6 +858,7 @@ impl RustampApp {
             || self.analysis_result_rx.is_some()
             || self.track_info_rx.is_some()
             || self.tools_result_rx.is_some()
+            || self.tools_panel.busy()
             || self.batch_analysis_rx.is_some()
             || self.pending_tools_folder_rx.is_some()
             || self.pending_dev.is_some()
@@ -2802,6 +2810,13 @@ impl RustampApp {
         if kind == WinKind::Analysis {
             self.paint_track_info_window(&mut img);
         }
+        if kind == WinKind::Tools {
+            let scale = self.scale().max(1);
+            let top_units = if self.theme.id() == ThemeId::RustampClassic { 16 } else { 24 };
+            let top = Self::sp(top_units, scale);
+            let style = self.theme.modal_style();
+            self.tools_panel.paint(&mut img, &style, scale, top);
+        }
         self.paint_progress_strip(kind, &mut img);
         // Tooltip: si el cursor está sobre un control de ESTA ventana.
         if let Some((hover_kind, button)) = self.hover_tooltip {
@@ -3405,7 +3420,8 @@ impl RustampApp {
                     _ => return DevResponse::err("unknown action"),
                 };
                 if let Ok(root) = std::env::var("RUSTAMP_LIBRARY") {
-                    self.tools_root = PathBuf::from(root);
+                    self.tools_root = PathBuf::from(&root);
+                    self.tools_panel.set_root(PathBuf::from(root));
                 }
                 self.run_library_action(action);
                 DevResponse::ok(self.tools_output.clone())
@@ -3664,6 +3680,12 @@ impl RustampApp {
                 // clicks before the skin button hit-test runs.
                 if parsed == WinKind::Playlist && self.handle_playlist_overlay_click(x, y) {
                     return DevResponse::ok("consumed by playlist overlay");
+                }
+                if parsed == WinKind::Analysis && self.track_info_click(x, y) {
+                    return DevResponse::ok("consumed by track info");
+                }
+                if parsed == WinKind::Tools && self.tools_panel_click(x, y) {
+                    return DevResponse::ok("consumed by tools panel");
                 }
                 self.handle_mouse_press(event_loop, id, parsed, x, y);
                 DevResponse::ok(format!(
@@ -5098,54 +5120,23 @@ impl RustampApp {
     /// Ejecuta una acción de `rustamp-tools` sobre la carpeta de biblioteca
     /// en un hilo aparte (la UI no se bloquea) y muestra el resultado.
     fn run_library_action(&mut self, action: LibraryAction) {
-        if self.tools_running {
-            self.tools_output = "Acción en curso…".into();
-            self.dirty_tools = true;
-            return;
-        }
-        let root = self.tools_root.clone();
-        if !root.exists() {
-            self.tools_output = format!("No existe: {}", root.display());
-            self.dirty_tools = true;
-            return;
-        }
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.tools_result_rx = Some(rx);
-        self.tools_running = true;
-        self.tools_output = format!("Ejecutando {}…", action.label());
+        // Las herramientas ya NO tocan archivos directamente: se abre el
+        // panel en la herramienta y se simula (vista previa). Aplicar exige
+        // confirmación dentro del panel.
+        use crate::tools_panel::{PanelAction, Sel};
+        use rustamp_tools::plan::ToolKind;
+        let tool = match action {
+            LibraryAction::Rename => ToolKind::Rename,
+            LibraryAction::Organize => ToolKind::Organize,
+            LibraryAction::Consolidate => ToolKind::Consolidate,
+            LibraryAction::Complete => ToolKind::Complete,
+            LibraryAction::Dedupe => ToolKind::Dedupe,
+            LibraryAction::Deps => return,
+        };
+        self.tools_panel.handle(PanelAction::Select(Sel::Tool(tool)));
+        self.tools_panel.handle(PanelAction::Simulate);
+        self.tools_output = format!("Simulando {}…", action.label());
         self.dirty_tools = true;
-        let progress = rustamp_tools::commands::Progress::default();
-        self.tools_progress = Some(progress.clone());
-        std::thread::spawn(move || {
-            let ctx = rustamp_tools::commands::Ctx {
-                root,
-                dry_run: false,
-                yes: true,
-                recursive: true,
-                progress,
-            };
-            let result = match action {
-                LibraryAction::Rename => rustamp_tools::commands::rename::run(&ctx),
-                LibraryAction::Organize => {
-                    rustamp_tools::commands::organize::run(
-                        &ctx,
-                        rustamp_tools::cli::OrganizeBy::Artist,
-                    )
-                }
-                LibraryAction::Consolidate => rustamp_tools::commands::organize::consolidate(&ctx),
-                LibraryAction::Complete => rustamp_tools::commands::complete::run(&ctx),
-                LibraryAction::Dedupe => rustamp_tools::commands::dedupe::run(&ctx, true),
-                LibraryAction::Deps => {
-                    rustamp_tools::deps::print_report();
-                    Ok(())
-                }
-            };
-            let message = match result {
-                Ok(()) => format!("{} completado", action.label()),
-                Err(error) => format!("{} falló: {error:#}", action.label()),
-            };
-            let _ = tx.send(Ok(message));
-        });
     }
 
     /// Recoge la carpeta elegida para las acciones de biblioteca.
@@ -5158,7 +5149,8 @@ impl RustampApp {
         };
         self.pending_tools_folder_rx = None;
         if let Some(folder) = folder {
-            self.tools_root = folder;
+            self.tools_root = folder.clone();
+            self.tools_panel.set_root(folder);
             self.tools_output = format!("Carpeta: {}", self.tools_root.display());
             self.dirty_tools = true;
         }
@@ -5538,6 +5530,8 @@ impl ApplicationHandler<UiAction> for RustampApp {
                                 // Botón Cancelar de la barra de progreso.
                             } else if kind == WinKind::Analysis && self.track_info_click(x, y) {
                                 // Botón Analyze de Track Info.
+                            } else if kind == WinKind::Tools && self.tools_panel_click(x, y) {
+                                // Panel de herramientas.
                             } else if kind == WinKind::Playlist
                                 && self.handle_playlist_overlay_click(x, y)
                             {
@@ -5619,6 +5613,13 @@ impl ApplicationHandler<UiAction> for RustampApp {
                             MouseScrollDelta::PixelDelta(p) => p.y as i32,
                         };
                         self.scroll_track_info(-px);
+                    } else if ws.kind == WinKind::Tools {
+                        let px = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => (y * 48.0) as i32,
+                            MouseScrollDelta::PixelDelta(p) => p.y as i32,
+                        };
+                        self.tools_panel.scroll_by(-px);
+                        self.dirty_tools = true;
                     } else if ws.kind == WinKind::Settings && self.settings_tab == 1 {
                         // Rueda en Settings → Mix: ±0.5 s por paso.
                         let steps = match delta {
@@ -5719,6 +5720,9 @@ impl ApplicationHandler<UiAction> for RustampApp {
         self.repeat_speed_hold();
         self.autosave_session();
         if self.tools_progress.is_some() {
+            self.dirty_tools = true;
+        }
+        if self.tools_panel.poll() {
             self.dirty_tools = true;
         }
         if self.batch_progress.is_some() {
@@ -6227,6 +6231,36 @@ impl RustampApp {
 impl RustampApp {
     /// Progreso visible en esta ventana: Tools muestra la acción de
     /// biblioteca; Playlist, el análisis de la lista.
+    /// Reproduce un archivo suelto (sin cambiar la playlist), p. ej. para
+    /// escuchar un candidato de duplicados.
+    fn play_path_now(&mut self, path: &Path) {
+        self.audio.send(PlayerCommand::LoadTrack(
+            rustamp_core::media_location::MediaLocation::from(path.to_path_buf()),
+        ));
+        self.status_message = format!("Escuchando: {}", path.file_name().unwrap_or_default().to_string_lossy());
+    }
+
+    /// Clic en el panel de herramientas. `true` si lo consumió.
+    fn tools_panel_click(&mut self, x: i32, y: i32) -> bool {
+        use crate::tools_panel::PanelAction;
+        let Some(action) = self.tools_panel.hit(x, y) else {
+            return false;
+        };
+        match self.tools_panel.handle(action) {
+            Some(PanelAction::ChooseFolder) => {
+                if self.pending_tools_folder_rx.is_none() {
+                    self.pending_tools_folder_rx = Some(self.dialog.request_folder_channel());
+                }
+            }
+            Some(PanelAction::Play(path)) => {
+                self.play_path_now(&path);
+            }
+            _ => {}
+        }
+        self.dirty_tools = true;
+        true
+    }
+
     /// Contenido de la ventana Track Info (debajo de la barra de título del tema).
     fn paint_track_info_window(&mut self, img: &mut RgbaImage) {
         let scale = self.scale().max(1);

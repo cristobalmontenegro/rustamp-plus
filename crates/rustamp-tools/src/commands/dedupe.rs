@@ -1081,3 +1081,121 @@ mod tests {
         );
     }
 }
+
+/// Resultado de buscar duplicados sin tocar nada (vista previa de Tools).
+#[derive(Debug, Default, Clone)]
+pub struct Scan {
+    /// Archivos que no se pueden leer (ni etiquetas ni audio).
+    pub damaged: Vec<PathBuf>,
+    /// Grupos de 2+ archivos que son la misma grabación.
+    pub groups: Vec<Vec<PathBuf>>,
+}
+
+/// Busca duplicados (MD5 exacto, huella local y, si `online`, AcoustID)
+/// y devuelve los grupos. No mueve ni borra nada.
+pub fn scan(files: &[PathBuf], progress: &crate::commands::Progress, online: bool) -> Result<Scan> {
+    let mut out = Scan::default();
+    let mut remaining = Vec::new();
+    progress.stage("Duplicados: revisar archivos", files.len());
+    for path in files {
+        progress.check()?;
+        progress.inc();
+        if Tags::read(path).is_err() && tags::audio_info(path).is_err() {
+            out.damaged.push(path.clone());
+        } else {
+            remaining.push(path.clone());
+        }
+    }
+
+    // Unión de claves: cada archivo tiene una o más claves (md5, huella,
+    // grabación AcoustID); dos archivos con una clave común van juntos.
+    let mut parent: Vec<usize> = (0..remaining.len()).collect();
+    fn find(parent: &mut Vec<usize>, i: usize) -> usize {
+        let mut r = i;
+        while parent[r] != r {
+            r = parent[r];
+        }
+        let mut c = i;
+        while parent[c] != r {
+            let n = parent[c];
+            parent[c] = r;
+            c = n;
+        }
+        r
+    }
+    let mut owner: HashMap<String, usize> = HashMap::new();
+    let mut link = |parent: &mut Vec<usize>, key: String, i: usize| {
+        if let Some(&j) = owner.get(&key) {
+            let (a, b) = (find(parent, i), find(parent, j));
+            if a != b {
+                parent[a] = b;
+            }
+        } else {
+            owner.insert(key, i);
+        }
+    };
+
+    progress.stage("Duplicados: copias exactas", remaining.len());
+    for group in exact_duplicate_groups(&remaining)? {
+        let key = format!("md5:{}", group[0].display());
+        for p in &group {
+            if let Some(i) = remaining.iter().position(|r| r == p) {
+                link(&mut parent, key.clone(), i);
+            }
+        }
+    }
+
+    let mut cache = AnalysisCache::load();
+    let mut fingerprints: Vec<Option<Fingerprint>> = Vec::with_capacity(remaining.len());
+    progress.stage("Duplicados: huellas de audio", remaining.len());
+    for path in &remaining {
+        if progress.is_cancelled() {
+            let _ = cache.save();
+        }
+        progress.check()?;
+        progress.inc();
+        fingerprints.push(fingerprint_cached(path, &mut cache));
+    }
+    let mut histogram: HashMap<i64, usize> = HashMap::new();
+    for fp in fingerprints.iter().flatten() {
+        *histogram.entry(fp.duration.floor() as i64).or_default() += 1;
+    }
+    let client = Client::builder()
+        .user_agent(config::musicbrainz_user_agent())
+        .timeout(Duration::from_secs(45))
+        .build()
+        .context("no se pudo crear el cliente HTTP")?;
+    let api_key = config::acoustid_api_key();
+    progress.stage("Duplicados: comparar", remaining.len());
+    for (i, path) in remaining.iter().enumerate() {
+        progress.check()?;
+        progress.inc();
+        let Some(fp) = &fingerprints[i] else { continue };
+        if !fp.fingerprint.trim().is_empty() {
+            link(&mut parent, fp.local_key(), i);
+        }
+        let cached = cache.get(path).and_then(|e| e.recording_id.clone());
+        if let Some(id) = cached {
+            link(&mut parent, format!("acoustid:{id}"), i);
+        } else if online && has_duration_neighbour(&histogram, fp.duration) {
+            if let Ok(Some(id)) = acoustid_lookup(&client, &api_key, fp, Tags::read(path).ok().as_ref()) {
+                cache.insert_fingerprint(path, None, None, Some(&id));
+                link(&mut parent, format!("acoustid:{id}"), i);
+            }
+        }
+    }
+    let _ = cache.save();
+
+    let mut by_root: HashMap<usize, Vec<PathBuf>> = HashMap::new();
+    for i in 0..remaining.len() {
+        let r = find(&mut parent, i);
+        by_root.entry(r).or_default().push(remaining[i].clone());
+    }
+    let mut groups: Vec<Vec<PathBuf>> = by_root.into_values().filter(|g| g.len() > 1).collect();
+    for g in &mut groups {
+        g.sort();
+    }
+    groups.sort();
+    out.groups = groups;
+    Ok(out)
+}
