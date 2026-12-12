@@ -32,6 +32,8 @@ symphonia = { workspace = true }
 ebur128 = "0.1"
 rusty-chromaprint = "0.3"
 rustfft = "6"
+flacenc = "0.5.1"
+hound = "3.5.1"
 
 [dev-dependencies]
 tempfile = "3"

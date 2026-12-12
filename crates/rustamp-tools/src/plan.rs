@@ -34,16 +34,18 @@ pub enum ToolKind {
     Complete,
     Dedupe,
     EditTags,
+    Convert,
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 6] = [
+    pub const ALL: [ToolKind; 7] = [
         ToolKind::Rename,
         ToolKind::Organize,
         ToolKind::Consolidate,
         ToolKind::Complete,
         ToolKind::Dedupe,
         ToolKind::EditTags,
+        ToolKind::Convert,
     ];
 
     pub fn label(self) -> &'static str {
@@ -54,6 +56,7 @@ impl ToolKind {
             ToolKind::Complete => "Completar etiquetas",
             ToolKind::Dedupe => "Buscar duplicados",
             ToolKind::EditTags => "Editar etiquetas",
+            ToolKind::Convert => "Convertir formato",
         }
     }
 
@@ -66,6 +69,7 @@ impl ToolKind {
             ToolKind::Complete => "Rellena año, álbum, pista, género, BPM y carátula que falten (MusicBrainz).",
             ToolKind::Dedupe => "Encuentra canciones repetidas y aparta las copias que sobran a una carpeta.",
             ToolKind::EditTags => "Cambia a mano artista, álbum, género, año… de uno o varios archivos a la vez.",
+            ToolKind::Convert => "Crea copias en FLAC o WAV en la subcarpeta  convertido/ . Los originales no se tocan.",
         }
     }
 
@@ -108,6 +112,12 @@ impl ToolKind {
                 "Campo vacío = no se toca. \"Vaciar\" = borra ese campo. Avisa si reemplaza datos.",
                 "Después de aplicar, \"Deshacer\" devuelve los valores anteriores (también desde Historial).",
                 "NO hace: no renombra ni mueve archivos ni cambia el audio.",
+            ],
+            ToolKind::Convert => &[
+                "Hace: lee cualquier formato que el reproductor abre y escribe una COPIA en FLAC o WAV.",
+                "Hace: copia etiquetas y carátula. Las copias van a  convertido/  con las mismas subcarpetas.",
+                "Avisa si el original es MP3/OGG/AAC…: la copia sin pérdida ocupa más pero NO suena mejor.",
+                "NO hace: nunca borra ni sobrescribe. No convierte a MP3/OGG (no hay codificador libre en Rust puro).",
             ],
         }
     }
@@ -163,6 +173,9 @@ pub struct ToolOptions {
     pub dedupe_online: bool,
     /// Dedupe: apartar archivos ilegibles a `danados/`.
     pub dedupe_damaged: bool,
+    /// Convertir: formato de destino.
+    #[serde(default)]
+    pub convert_to: crate::convert::ConvertTarget,
     /// Editar etiquetas: lo que el usuario escribió (no se guarda entre sesiones).
     #[serde(skip)]
     pub tag_edit: TagEditSpec,
@@ -244,6 +257,7 @@ impl Default for ToolOptions {
             dedupe_online: false,
             dedupe_damaged: false,
             tag_edit: TagEditSpec::default(),
+            convert_to: crate::convert::ConvertTarget::default(),
         }
     }
 }
@@ -259,12 +273,14 @@ pub enum Action {
     Retag { path: PathBuf, fields: Vec<(TagField, Option<String>)>, cover: CoverEdit },
     /// Borrar una carpeta vacía (Consolidar).
     RemoveEmptyDir { path: PathBuf },
+    /// Crear una copia en otro formato (Convertir).
+    Convert { from: PathBuf, to: PathBuf, target: crate::convert::ConvertTarget },
 }
 
 impl Action {
     pub fn path(&self) -> &Path {
         match self {
-            Action::Move { from, .. } | Action::Quarantine { from, .. } => from,
+            Action::Move { from, .. } | Action::Quarantine { from, .. } | Action::Convert { from, .. } => from,
             Action::Retag { path, .. } | Action::RemoveEmptyDir { path } => path,
         }
     }
@@ -275,6 +291,7 @@ impl Action {
             Action::Quarantine { .. } => "Apartar",
             Action::Retag { .. } => "Etiquetas",
             Action::RemoveEmptyDir { .. } => "Borrar carpeta vacía",
+            Action::Convert { .. } => "Convertir",
         }
     }
 }
@@ -448,6 +465,7 @@ pub fn plan(tool: ToolKind, root: &Path, options: &ToolOptions, progress: &Progr
         ToolKind::Complete => plan_complete(&mut plan, &files, progress)?,
         ToolKind::Dedupe => plan_dedupe(&mut plan, &files, progress)?,
         ToolKind::EditTags => plan_edit_tags(&mut plan, &files, progress)?,
+        ToolKind::Convert => plan_convert(&mut plan, &files)?,
     }
     Ok(plan)
 }
@@ -827,6 +845,46 @@ fn plan_edit_tags(plan: &mut Plan, files: &[PathBuf], progress: &Progress) -> Re
     Ok(())
 }
 
+/// Carpeta de las copias convertidas.
+pub const CONVERT_DIR: &str = "convertido";
+
+fn plan_convert(plan: &mut Plan, files: &[PathBuf]) -> Result<()> {
+    let target = plan.options.convert_to;
+    let out_root = plan.root.join(CONVERT_DIR);
+    for path in files {
+        if path.starts_with(&out_root) {
+            continue; // no convertir las copias ya hechas
+        }
+        let r = rel(&plan.root, path);
+        let ext = path.extension().and_then(OsStr::to_str).unwrap_or("").to_ascii_lowercase();
+        if ext == target.ext() {
+            plan.skipped.push((r, format!("ya está en {}", target.ext().to_uppercase())));
+            continue;
+        }
+        let rel_path = path.strip_prefix(&plan.root).unwrap_or(path);
+        let to = out_root.join(rel_path).with_extension(target.ext());
+        if to.exists() {
+            plan.skipped.push((r, "la copia ya existe en convertido/".into()));
+            continue;
+        }
+        let warning = crate::convert::is_lossy(path).then(|| {
+            format!(
+                "el original es {} (con pérdida): la copia ocupará más pero no sonará mejor",
+                ext.to_uppercase()
+            )
+        });
+        plan.changes.push(Change {
+            before: r,
+            after: rel(&plan.root, &to),
+            action: Action::Convert { from: path.clone(), to, target },
+            warning,
+            selected: true,
+            group: None,
+        });
+    }
+    Ok(())
+}
+
 fn format_name(path: &Path) -> String {
     path.extension().and_then(OsStr::to_str).unwrap_or("?").to_ascii_uppercase()
 }
@@ -928,6 +986,9 @@ pub enum Entry {
     },
     DirCreated { path: PathBuf },
     DirRemoved { path: PathBuf },
+    /// Archivo nuevo creado por la herramienta (copia convertida).
+    #[serde(rename = "created")]
+    FileCreated { path: PathBuf, size: u64 },
 }
 
 /// Registro de una ejecución (un archivo JSON en el historial).
@@ -1143,6 +1204,23 @@ pub fn apply(plan: &Plan, history: &Path, progress: &Progress, log: &mut dyn FnM
                     fs::remove_dir(path).with_context(|| "la carpeta no está vacía")?;
                     Ok(vec![Entry::DirRemoved { path: path.clone() }])
                 }
+                Action::Convert { from, to, target } => {
+                    if !from.exists() {
+                        bail!("el archivo ya no está");
+                    }
+                    let mut created = Vec::new();
+                    ensure_parent(to, &mut created)?;
+                    if let Err(e) = crate::convert::convert_file(from, to, *target, progress) {
+                        for d in created.iter().rev() {
+                            let _ = fs::remove_dir(d);
+                        }
+                        return Err(e);
+                    }
+                    let size = fs::metadata(to).map(|m| m.len()).unwrap_or(0);
+                    let mut entries: Vec<Entry> = created.into_iter().map(|path| Entry::DirCreated { path }).collect();
+                    entries.push(Entry::FileCreated { path: to.clone(), size });
+                    Ok(entries)
+                }
             }
         })();
         match result {
@@ -1223,6 +1301,19 @@ pub fn undo(history: &Path, id: &str, progress: &Progress, log: &mut dyn FnMut(S
                 fs::create_dir_all(path)?;
                 Ok(format!("Carpeta recreada: {}", rel(&journal.root, path)))
             }
+            Entry::FileCreated { path, size } => {
+                // Solo se quita la copia que creó la herramienta, y solo si
+                // nadie la cambió después.
+                if !path.exists() {
+                    return Ok(format!("Copia ya no estaba: {}", rel(&journal.root, path)));
+                }
+                let now_size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+                if now_size != *size {
+                    bail!("{} cambió desde entonces (tamaño distinto): no la toco", path.display());
+                }
+                fs::remove_file(path)?;
+                Ok(format!("Copia convertida quitada: {}", rel(&journal.root, path)))
+            }
         })();
         match r {
             Ok(msg) => {
@@ -1302,6 +1393,35 @@ mod tests {
             .collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn convert_makes_copies_never_touches_originals_and_undo_removes_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = dir.path().join("lib");
+        let hist = dir.path().join("hist");
+        fs::create_dir_all(lib.join("sub")).unwrap();
+        tone(&lib.join("a.wav"), "Adele", "Hello", None);
+        tone(&lib.join("sub/b.wav"), "Queen", "One Vision", None);
+        let before = snapshot(&lib);
+        let a_bytes = fs::read(lib.join("a.wav")).unwrap();
+        let progress = Progress::default();
+        let p = plan(ToolKind::Convert, &lib, &ToolOptions::default(), &progress).unwrap();
+        assert_eq!(snapshot(&lib), before, "simular no toca nada");
+        assert_eq!(p.changes.len(), 2);
+        assert!(p.changes.iter().all(|c| c.warning.is_none()), "WAV no es con pérdida");
+        let s = apply(&p, &hist, &progress, &mut |_| {}).unwrap();
+        assert_eq!(s.done, 2, "{:?}", s.problems);
+        assert!(lib.join("convertido/a.flac").exists());
+        assert!(lib.join("convertido/sub/b.flac").exists());
+        assert_eq!(fs::read(lib.join("a.wav")).unwrap(), a_bytes, "el original no cambia");
+        let t = tagfields::read_all(&lib.join("convertido/sub/b.flac")).unwrap();
+        assert!(t.contains(&(TagField::Artist, Some("Queen".into()))));
+        // Otra simulación: las copias ya existen → omitidas, no se duplican.
+        let again = plan(ToolKind::Convert, &lib, &ToolOptions::default(), &progress).unwrap();
+        assert!(again.changes.is_empty());
+        undo(&hist, &s.journal_id.unwrap(), &progress, &mut |_| {}).unwrap();
+        assert_eq!(snapshot(&lib), before, "deshacer quita solo las copias y sus carpetas");
     }
 
     #[test]

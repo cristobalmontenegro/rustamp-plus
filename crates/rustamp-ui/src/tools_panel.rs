@@ -107,6 +107,7 @@ pub enum PanelAction {
     CoverKeep,
     CoverRemove,
     PickCover,
+    SetConvert(rustamp_tools::convert::ConvertTarget),
 }
 
 enum Msg {
@@ -341,6 +342,10 @@ impl ToolsPanel {
             PanelAction::CoverKeep => self.options.tag_edit.cover = CoverChoice::Keep,
             PanelAction::CoverRemove => self.options.tag_edit.cover = CoverChoice::Remove,
             PanelAction::PickCover => return Some(action),
+            PanelAction::SetConvert(t) => {
+                self.options.convert_to = t;
+                self.save_prefs();
+            }
             PanelAction::Select(sel) => {
                 if self.busy() {
                     return None;
@@ -776,6 +781,21 @@ impl ToolsPanel {
             }
             ToolKind::EditTags => {
                 y = self.paint_tag_form(c, p, y, hits);
+            }
+            ToolKind::Convert => {
+                p.caption(c, 0, y + sp(4), "Convertir a:", st.muted);
+                let mut x = sp(110);
+                for t in rustamp_tools::convert::ConvertTarget::ALL {
+                    let bw = p.text_w(t.label()) + sp(18);
+                    p.segment(c, x, y, bw, sp(24), t.label(), self.options.convert_to == t);
+                    hits.push(((x, y, bw, sp(24)), PanelAction::SetConvert(t)));
+                    x += bw + sp(2);
+                }
+                y += sp(30);
+                p.caption(c, 0, y, &format!("Las copias quedan en: {}", self.root.join(plan::CONVERT_DIR).display()), st.text);
+                y += line;
+                p.caption(c, 0, y, "Convertir tarda (hay que decodificar todo el audio); se puede cancelar entre archivos.", st.muted);
+                y += line;
             }
         }
         y += sp(8);
