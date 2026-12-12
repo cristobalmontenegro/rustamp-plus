@@ -20,7 +20,7 @@ directories = "6.0.0"
 lofty = { workspace = true }
 md5 = "0.7"
 image = { workspace = true }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

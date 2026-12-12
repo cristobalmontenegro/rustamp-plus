@@ -971,14 +971,7 @@ impl DarkStudioTheme {
                 h: sx(18, s),
                 button: SkinButton::ToggleMixButton,
             });
-            // Barra continua 0–30 s (zona alta para acertar fácil).
-            r.push(HitRegion {
-                x: sx(layout::PAD, s),
-                y: sx(MIX_SLIDER_Y - 6, s),
-                w: sx(SETTINGS_W as i32 - 2 * layout::PAD, s),
-                h: sx(layout::SCALE_H + 12, s),
-                button: SkinButton::CrossfadeSlider,
-            });
+            r.push(Self::settings_slider_hit(SkinButton::CrossfadeSlider, s));
         } else if tab == 2 {
             // Normalize: on/off + objetivos en LUFS.
             r.push(HitRegion {
@@ -988,18 +981,9 @@ impl DarkStudioTheme {
                 h: sx(18, s),
                 button: SkinButton::NormalizeToggle,
             });
-            let targets = [-14i16, -16, -23];
-            for (i, target) in targets.iter().enumerate() {
-                r.push(HitRegion {
-                    x: sx(layout::PAD + 60 + i as i32 * 72, s),
-                    y: sx(134, s),
-                    w: sx(66, s),
-                    h: sx(22, s),
-                    button: SkinButton::SetNormalizeTarget(*target),
-                });
-            }
+            r.push(Self::settings_slider_hit(SkinButton::NormalizeSlider, s));
         } else {
-            // BPM Sync: on/off + objetivos en BPM.
+            // BPM Sync: on/off + tempo objetivo.
             r.push(HitRegion {
                 x: sx(SETTINGS_W as i32 - layout::PAD - 44, s),
                 y: sx(82, s),
@@ -1007,18 +991,19 @@ impl DarkStudioTheme {
                 h: sx(18, s),
                 button: SkinButton::BpmSyncToggle,
             });
-            let targets = [90u16, 110, 128, 140, 160];
-            for (i, target) in targets.iter().enumerate() {
-                r.push(HitRegion {
-                    x: sx(layout::PAD + i as i32 * 54, s),
-                    y: sx(134, s),
-                    w: sx(48, s),
-                    h: sx(22, s),
-                    button: SkinButton::SetBpmTarget(*target),
-                });
-            }
+            r.push(Self::settings_slider_hit(SkinButton::BpmSlider, s));
         }
         r
+    }
+    /// Zona de la barra de Settings (alta para acertar fácil).
+    fn settings_slider_hit(button: SkinButton, s: u32) -> HitRegion {
+        HitRegion {
+            x: sx(layout::PAD, s),
+            y: sx(MIX_SLIDER_Y - 6, s),
+            w: sx(SETTINGS_W as i32 - 2 * layout::PAD, s),
+            h: sx(layout::SCALE_H + 12, s),
+            button,
+        }
     }
     fn ratio_x(x: i32, bar_x: i32, bar_w: i32, scale: u32) -> f64 {
         let s = scale.max(1);
@@ -1238,28 +1223,22 @@ impl Theme for DarkStudioTheme {
             su(5, s),
             rp_bg,
         );
-        self.resources.icons.blit(
+        // Apagado: icono atenuado. Toda la lista: fondo de acento.
+        // Una canción: fondo de acento + bucle con un "1" grande.
+        let rep_icon = if ctx.repeat == rustamp_core::events::RepeatMode::One {
+            IconId::RepeatOne
+        } else {
+            IconId::Repeat
+        };
+        let rep_rgb = if ctx.repeat == rustamp_core::events::RepeatMode::Off { [120, 128, 142] } else { [236, 242, 250] };
+        self.resources.icons.blit_tinted(
             &mut img,
-            IconId::Repeat,
+            rep_icon,
             su((repeat_x + 4) as u32, s),
             su(toggle_y as u32 + 4, s),
             su(icon_sz, s),
+            rep_rgb,
         );
-        if matches!(ctx.repeat, rustamp_core::events::RepeatMode::One) {
-            // El "1" se dibuja en la esquina inferior del botón.
-            self.draw(
-                &mut img,
-                su((repeat_x + toggle_size - 7) as u32, s),
-                su(toggle_y as u32 + toggle_size as u32 - 9, s),
-                "1",
-                image::Rgba(if ctx.repeat == rustamp_core::events::RepeatMode::One {
-                    [18, 20, 26, 255]
-                } else {
-                    TEXT
-                }),
-                s,
-            );
-        }
 
         // Mix (flechas entrelazadas) — activa/desactiva el crossfade.
         let mix_x = toggle_x0 + 2 * (toggle_size + 4);
@@ -1541,15 +1520,26 @@ impl Theme for DarkStudioTheme {
             su(layout::SETTINGS_BTN as u32, s),
             dock_h,
             su(4, s),
-            PANEL2,
+            if ctx.settings_open { ACCENT_DIM } else { PANEL2 },
         );
-        self.resources.icons.blit(
-            &mut img,
-            IconId::Settings,
-            gx + su(4, s),
-            dock_y + su(3, s),
-            su(14, s),
-        );
+        if ctx.settings_open {
+            self.resources.icons.blit_tinted(
+                &mut img,
+                IconId::Settings,
+                gx + su(4, s),
+                dock_y + su(3, s),
+                su(14, s),
+                [on_fg[0], on_fg[1], on_fg[2]],
+            );
+        } else {
+            self.resources.icons.blit(
+                &mut img,
+                IconId::Settings,
+                gx + su(4, s),
+                dock_y + su(3, s),
+                su(14, s),
+            );
+        }
 
         img
     }
@@ -2197,26 +2187,13 @@ impl Theme for DarkStudioTheme {
                 image::Rgba(MUTED),
                 s,
             );
-            let selected_idx = if is_mix {
-                // Segundos seleccionados
-                let seconds = ctx.crossfade_ms / 1000;
-                (seconds.min(6)) as usize
-            } else if is_normalize {
-                [-14i16, -16, -23].iter().position(|&t| (ctx.normalize_target_lufs - t as f64).abs() < 0.1).unwrap_or(1)
-            } else {
-                [90u16, 110, 128, 140, 160].iter().position(|&t| (ctx.bpm_sync_target_bpm - t as f64).abs() < 0.1).unwrap_or(3)
-            };
-
-            if is_mix {
-                let _ = selected_idx;
-                // Valor actual a la derecha de "Duration".
-                let label = crate::theme::crossfade_label(ctx.crossfade_ms);
-                let lw = self.measure(&label, s, ui_font::TextSize::Body);
+            if let Some(slider) = crate::theme::settings_slider(ctx) {
+                let lw = self.measure(&slider.value, s, ui_font::TextSize::Body);
                 self.draw(
                     &mut img,
                     w - su(layout::PAD as u32, s) - lw,
                     opts_y,
-                    &label,
+                    &slider.value,
                     image::Rgba(TEXT),
                     s,
                 );
@@ -2228,123 +2205,35 @@ impl Theme for DarkStudioTheme {
                     su(MIX_SLIDER_Y as u32, s),
                     track_w,
                     su(layout::SCALE_H as u32, s),
-                    ctx.crossfade_ms.min(30_000) as f64 / 30_000.0,
+                    slider.ratio,
                     ACCENT,
                 );
-                for sec in [0u32, 5, 10, 15, 20, 25, 30] {
-                    let label = format!("{sec}s");
-                    let lw = self.measure(&label, s, ui_font::TextSize::Caption);
-                    let cx = track_x + (track_w as u64 * sec as u64 / 30) as u32;
+                for (ratio, label) in &slider.ticks {
+                    let lw = self.measure(label, s, ui_font::TextSize::Caption);
+                    let cx = track_x + (track_w as f64 * ratio) as u32;
                     let x = cx.saturating_sub(lw / 2).clamp(track_x, track_x + track_w - lw);
                     ui_font::draw_text_sized(
                         self.typeface(),
                         &mut img,
                         x,
                         su(MIX_SLIDER_Y as u32 + 14, s),
-                        &label,
+                        label,
                         image::Rgba(MUTED),
                         s,
                         ui_font::TextSize::Caption,
                     );
                 }
-                self.draw(
-                    &mut img,
-                    su(layout::PAD as u32, s),
-                    su(MIX_SLIDER_Y as u32 + 34, s),
-                    "Next track starts under the current one",
-                    image::Rgba(MUTED),
-                    s,
-                );
-                self.draw(
-                    &mut img,
-                    su(layout::PAD as u32, s),
-                    su(MIX_SLIDER_Y as u32 + 50, s),
-                    "Drag, click or scroll · 0 = off",
-                    image::Rgba(MUTED),
-                    s,
-                );
-                return img;
-            }
-
-            if is_normalize {
-                let targets = [-14i16, -16, -23];
-                for (i, target) in targets.iter().enumerate() {
-                    let x = su((layout::PAD + 60 + i as i32 * 72) as u32, s);
-                    let selected = selected_idx == i;
-                    let bg = if selected { ACCENT } else { PANEL2 };
-                    Self::rounded_fill(
+                for (i, hint) in slider.hints.iter().enumerate() {
+                    self.draw(
                         &mut img,
-                        x,
-                        su(134, s),
-                        su(66, s),
-                        su(22, s),
-                        su(4, s),
-                        bg,
-                    );
-                    self.draw_centered(
-                        &mut img,
-                        x,
-                        su(138, s),
-                        su(66, s),
-                        &format!("{target} LUFS"),
-                        image::Rgba(if selected { [18, 20, 26, 255] } else { TEXT }),
+                        su(layout::PAD as u32, s),
+                        su(MIX_SLIDER_Y as u32 + 34 + 16 * i as u32, s),
+                        hint,
+                        image::Rgba(MUTED),
                         s,
-                        ui_font::TextSize::Body,
                     );
                 }
-                let measured = match ctx.current_lufs {
-                    Some(lufs) => format!("Measured {lufs:.1} LUFS"),
-                    None => "Measured: not available".to_string(),
-                };
-                self.draw(
-                    &mut img,
-                    su(layout::PAD as u32, s),
-                    su(168, s),
-                    &measured,
-                    image::Rgba(MUTED),
-                    s,
-                );
-                return img;
             }
-
-            // BPM Sync tab
-            let targets = [90u16, 110, 128, 140, 160];
-            for (i, target) in targets.iter().enumerate() {
-                let x = su((layout::PAD + i as i32 * 54) as u32, s);
-                let selected = selected_idx == i;
-                let bg = if selected { ACCENT } else { PANEL2 };
-                Self::rounded_fill(
-                    &mut img,
-                    x,
-                    su(134, s),
-                    su(48, s),
-                    su(22, s),
-                    su(4, s),
-                    bg,
-                );
-                self.draw_centered(
-                    &mut img,
-                    x,
-                    su(138, s),
-                    su(48, s),
-                    &format!("{target}"),
-                    image::Rgba(if selected { [18, 20, 26, 255] } else { TEXT }),
-                    s,
-                    ui_font::TextSize::Body,
-                );
-            }
-            let current = match ctx.current_bpm {
-                Some(bpm) => format!("Current tempo {bpm:.1} BPM"),
-                None => "Current tempo: not available".to_string(),
-            };
-            self.draw(
-                &mut img,
-                su(layout::PAD as u32, s),
-                su(168, s),
-                &current,
-                image::Rgba(MUTED),
-                s,
-            );
             return img;
         }
 
@@ -2551,8 +2440,10 @@ impl Theme for DarkStudioTheme {
         (ratio * max_scroll as f64).round() as usize
     }
     fn crossfade_ms_from_x(&self, x: i32, scale: u32) -> u32 {
-        let ratio = Self::ratio_x(x, layout::PAD, SETTINGS_W as i32 - 2 * layout::PAD, scale);
-        crate::theme::crossfade_ms_from_ratio(ratio)
+        crate::theme::crossfade_ms_from_ratio(self.settings_slider_ratio(x, scale))
+    }
+    fn settings_slider_ratio(&self, x: i32, scale: u32) -> f64 {
+        Self::ratio_x(x, layout::PAD, SETTINGS_W as i32 - 2 * layout::PAD, scale)
     }
     fn ui_scale_from_x(&self, x: i32, scale: u32) -> u32 {
         let ratio = Self::ratio_x(

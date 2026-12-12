@@ -54,12 +54,12 @@ pub enum SkinButton {
     RunAnalysis,
     /// Analyze every local track in the playlist (BPM + LUFS).
     AnalyzeAllPlaylist,
-    /// Normalize target LUFS (i16, e.g. -16).
-    SetNormalizeTarget(i16),
+    /// Normalize target slider (−30 to −5 LUFS) in Settings → Normalize.
+    NormalizeSlider,
     /// Toggle normalization on/off.
     NormalizeToggle,
-    /// BPM sync target (BPM value).
-    SetBpmTarget(u16),
+    /// BPM Sync target slider (40–240 BPM) in Settings → BPM Sync.
+    BpmSlider,
     /// Toggle BPM sync on/off.
     BpmSyncToggle,
     /// Toggle reverse playback on/off.

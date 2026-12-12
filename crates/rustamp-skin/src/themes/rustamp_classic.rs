@@ -942,13 +942,7 @@ impl RustampClassicTheme {
                 h: sx(22, s),
                 button: SkinButton::ToggleMixButton,
             });
-            r.push(HitRegion {
-                x: sx(8, s),
-                y: sx(CLASSIC_MIX_SLIDER_Y - 6, s),
-                w: sx(SETTINGS_W as i32 - 16, s),
-                h: sx(22, s),
-                button: SkinButton::CrossfadeSlider,
-            });
+            r.push(Self::settings_slider_hit(SkinButton::CrossfadeSlider, s));
         } else if tab == 2 {
             // Normalize: on/off + objetivos en LUFS.
             r.push(HitRegion {
@@ -958,18 +952,9 @@ impl RustampClassicTheme {
                 h: sx(22, s),
                 button: SkinButton::NormalizeToggle,
             });
-            let targets = [-14i16, -16, -23];
-            for (i, target) in targets.iter().enumerate() {
-                r.push(HitRegion {
-                    x: sx(8 + 68 + i as i32 * 74, s),
-                    y: sx(122, s),
-                    w: sx(66, s),
-                    h: sx(20, s),
-                    button: SkinButton::SetNormalizeTarget(*target),
-                });
-            }
+            r.push(Self::settings_slider_hit(SkinButton::NormalizeSlider, s));
         } else {
-            // BPM Sync: on/off + objetivos en BPM.
+            // BPM Sync: on/off + tempo objetivo.
             r.push(HitRegion {
                 x: sx(8, s),
                 y: sx(74, s),
@@ -977,18 +962,19 @@ impl RustampClassicTheme {
                 h: sx(22, s),
                 button: SkinButton::BpmSyncToggle,
             });
-            let targets = [90u16, 110, 128, 140, 160];
-            for (i, target) in targets.iter().enumerate() {
-                r.push(HitRegion {
-                    x: sx(8 + i as i32 * 54, s),
-                    y: sx(122, s),
-                    w: sx(48, s),
-                    h: sx(20, s),
-                    button: SkinButton::SetBpmTarget(*target),
-                });
-            }
+            r.push(Self::settings_slider_hit(SkinButton::BpmSlider, s));
         }
         r
+    }
+
+    fn settings_slider_hit(button: SkinButton, s: u32) -> HitRegion {
+        HitRegion {
+            x: sx(8, s),
+            y: sx(CLASSIC_MIX_SLIDER_Y - 6, s),
+            w: sx(SETTINGS_W as i32 - 16, s),
+            h: sx(22, s),
+            button,
+        }
     }
 
     fn ratio_x(x: i32, bar_x: i32, bar_w: i32, scale: u32) -> f64 {
@@ -1050,7 +1036,7 @@ impl Theme for RustampClassicTheme {
         let gy = su(layout::GEAR_Y as u32, s);
         let gw = su(layout::GEAR_W as u32, s);
         let gh = su(layout::GEAR_H as u32, s);
-        Self::button(&mut img, gx, gy, gw, gh, false);
+        Self::button(&mut img, gx, gy, gw, gh, ctx.settings_open);
         let icon_sz = gh.saturating_sub(2).max(8);
         self.resources.icons.blit_tinted(
             &mut img,
@@ -1058,7 +1044,7 @@ impl Theme for RustampClassicTheme {
             gx + gw.saturating_sub(icon_sz) / 2,
             gy + gh.saturating_sub(icon_sz) / 2,
             icon_sz,
-            INK,
+            if ctx.settings_open { [BTN_ON[0], BTN_ON[1], BTN_ON[2]] } else { INK },
         );
 
 
@@ -1402,7 +1388,7 @@ impl Theme for RustampClassicTheme {
             su(layout::TOGGLE_Y as u32, s),
             su(layout::TOGGLE_W as u32, s),
             su(layout::TOGGLE_H as u32, s),
-            IconId::Repeat,
+            if ctx.repeat == rustamp_core::events::RepeatMode::One { IconId::RepeatOne } else { IconId::Repeat },
             false,
             rep_on,
         );
@@ -2043,14 +2029,13 @@ impl Theme for RustampClassicTheme {
                 s,
             );
 
-            if is_mix {
-                let label = crate::theme::crossfade_label(ctx.crossfade_ms);
-                let lw = self.caption_width(&label, s);
+            if let Some(slider) = crate::theme::settings_slider(ctx) {
+                let lw = self.caption_width(&slider.value, s);
                 self.draw(
                     &mut img,
                     w - su(8, s) - lw - su(4, s),
                     su(opts_y, s),
-                    &label,
+                    &slider.value,
                     image::Rgba(TITLE_ACT),
                     s,
                 );
@@ -2062,112 +2047,33 @@ impl Theme for RustampClassicTheme {
                     su(CLASSIC_MIX_SLIDER_Y as u32, s),
                     track_w,
                     su(10, s),
-                    ctx.crossfade_ms.min(30_000) as f64 / 30_000.0,
+                    slider.ratio,
                     true,
                 );
-                for sec in [0u32, 5, 10, 15, 20, 25, 30] {
-                    let label = format!("{sec}s");
-                    let lw = self.caption_width(&label, s);
-                    let cx = track_x + (track_w as u64 * sec as u64 / 30) as u32;
+                for (ratio, label) in &slider.ticks {
+                    let lw = self.caption_width(label, s);
+                    let cx = track_x + (track_w as f64 * ratio) as u32;
                     let x = cx.saturating_sub(lw / 2).clamp(track_x, track_x + track_w - lw);
                     self.draw_caption(
                         &mut img,
                         x,
                         su(CLASSIC_MIX_SLIDER_Y as u32 + 14, s),
-                        &label,
+                        label,
                         image::Rgba(TITLE_ACT),
                         s,
                     );
                 }
-                self.draw(
-                    &mut img,
-                    su(8, s),
-                    su(CLASSIC_MIX_SLIDER_Y as u32 + 32, s),
-                    "Next track starts under the current one",
-                    image::Rgba(FACE_LT),
-                    s,
-                );
-                self.draw(
-                    &mut img,
-                    su(8, s),
-                    su(CLASSIC_MIX_SLIDER_Y as u32 + 48, s),
-                    "Drag, click or scroll - 0 = off",
-                    image::Rgba(FACE_LT),
-                    s,
-                );
-                return img;
-            }
-
-            if is_normalize {
-                let targets = [-14i16, -16, -23];
-                for (i, target) in targets.iter().enumerate() {
-                    let x = 8 + 68 + i as i32 * 74;
-                    let selected = (ctx.normalize_target_lufs - *target as f64).abs() < 0.1;
-                    Self::button(
+                for (i, hint) in slider.hints.iter().enumerate() {
+                    self.draw(
                         &mut img,
-                        su(x as u32, s),
-                        su(122, s),
-                        su(66, s),
-                        su(20, s),
-                        selected,
-                    );
-                    self.draw_caption(
-                        &mut img,
-                        su(x as u32 + 5, s),
-                        su(126, s),
-                        &format!("{target} LUFS"),
-                        image::Rgba(TITLE_ACT),
+                        su(8, s),
+                        su(CLASSIC_MIX_SLIDER_Y as u32 + 32 + 16 * i as u32, s),
+                        &hint.replace('·', "-").replace('→', "->").replace('×', "x"),
+                        image::Rgba(FACE_LT),
                         s,
                     );
                 }
-                let measured = match ctx.current_lufs {
-                    Some(lufs) => format!("Measured {lufs:.1} LUFS"),
-                    None => "Measured: not available".into(),
-                };
-                self.draw(
-                    &mut img,
-                    su(8, s),
-                    su(152, s),
-                    &measured,
-                    image::Rgba(FACE_LT),
-                    s,
-                );
-                return img;
             }
-
-            let targets = [90u16, 110, 128, 140, 160];
-            for (i, target) in targets.iter().enumerate() {
-                let x = 8 + i as i32 * 54;
-                let selected = (ctx.bpm_sync_target_bpm - *target as f64).abs() < 0.1;
-                Self::button(
-                    &mut img,
-                    su(x as u32, s),
-                    su(122, s),
-                    su(48, s),
-                    su(20, s),
-                    selected,
-                );
-                self.draw_caption(
-                    &mut img,
-                    su(x as u32 + 8, s),
-                    su(126, s),
-                    &format!("{target}"),
-                    image::Rgba(TITLE_ACT),
-                    s,
-                );
-            }
-            let current = match ctx.current_bpm {
-                Some(bpm) => format!("Current tempo {bpm:.1} BPM"),
-                None => "Current tempo: not available".into(),
-            };
-            self.draw(
-                &mut img,
-                su(8, s),
-                su(152, s),
-                &current,
-                image::Rgba(FACE_LT),
-                s,
-            );
             return img;
         }
         self.draw(
@@ -2350,8 +2256,10 @@ impl Theme for RustampClassicTheme {
     }
 
     fn crossfade_ms_from_x(&self, x: i32, scale: u32) -> u32 {
-        let ratio = Self::ratio_x(x, 8, SETTINGS_W as i32 - 16, scale);
-        crate::theme::crossfade_ms_from_ratio(ratio)
+        crate::theme::crossfade_ms_from_ratio(self.settings_slider_ratio(x, scale))
+    }
+    fn settings_slider_ratio(&self, x: i32, scale: u32) -> f64 {
+        Self::ratio_x(x, 8, SETTINGS_W as i32 - 16, scale)
     }
     fn ui_scale_from_x(&self, x: i32, scale: u32) -> u32 {
         let ratio = Self::ratio_x(x, 8, SETTINGS_W as i32 - 16, scale);

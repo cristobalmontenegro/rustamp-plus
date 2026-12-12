@@ -32,6 +32,8 @@ pub enum IconId {
     Pitch,
     /// Circled "i": track info window.
     Info,
+    /// Repeat loop with a "1": repeat the current track.
+    RepeatOne,
 }
 
 impl IconId {
@@ -57,6 +59,7 @@ impl IconId {
             IconId::Normalize => include_str!("../assets/icons/normalize.svg"),
             IconId::Pitch => include_str!("../assets/icons/pitch.svg"),
             IconId::Info => include_str!("../assets/icons/info.svg"),
+            IconId::RepeatOne => include_str!("../assets/icons/repeat_one.svg"),
         }
     }
 }

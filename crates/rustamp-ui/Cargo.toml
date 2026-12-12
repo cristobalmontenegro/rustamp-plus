@@ -23,3 +23,8 @@ softbuffer = { workspace = true }
 tracing = { workspace = true }
 winit = { workspace = true }
 walkdir = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Solo para marcar los paneles como "transitorios" de la ventana principal
+# (WM_TRANSIENT_FOR): así el gestor de ventanas los sube junto a ella.
+x11rb = "0.13"

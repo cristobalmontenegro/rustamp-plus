@@ -117,6 +117,8 @@ pub struct ThemeContext<'a> {
     pub eq_open: bool,
     /// Whether the tools window is currently visible.
     pub tools_open: bool,
+    /// Whether the settings window is currently visible.
+    pub settings_open: bool,
     /// Whether the speed window is currently visible.
     pub speed_open: bool,
     /// Whether the analysis window is currently visible.
@@ -240,6 +242,77 @@ pub trait Theme: Send {
     fn ui_scale_from_x(&self, x: i32, scale: u32) -> u32;
     /// Settings → Mix: x en la barra de crossfade → ms (0–30 000, pasos de 0.5 s).
     fn crossfade_ms_from_x(&self, x: i32, scale: u32) -> u32;
+    /// Posición 0..1 en la barra de Settings (Mix, Normalize, BPM Sync).
+    fn settings_slider_ratio(&self, x: i32, scale: u32) -> f64;
+}
+
+/// Contenido de la barra de Settings para las pestañas Mix (1), Normalize (2)
+/// y BPM Sync (3). Los temas solo la dibujan.
+pub struct SettingsSlider {
+    pub value: String,
+    pub ratio: f64,
+    pub ticks: Vec<(f64, String)>,
+    pub hints: [String; 2],
+}
+
+pub fn settings_slider(ctx: &ThemeContext<'_>) -> Option<SettingsSlider> {
+    use rustamp_core::sync;
+    match ctx.settings_tab {
+        1 => Some(SettingsSlider {
+            value: crossfade_label(ctx.crossfade_ms),
+            ratio: ctx.crossfade_ms.min(30_000) as f64 / 30_000.0,
+            ticks: (0..=6).map(|i| (i as f64 / 6.0, format!("{}s", i * 5))).collect(),
+            hints: [
+                "Next track starts under the current one".into(),
+                "Drag, click or scroll · 0 = off".into(),
+            ],
+        }),
+        2 => {
+            let target = ctx.normalize_target_lufs;
+            let measured = match ctx.current_lufs {
+                Some(l) => format!(
+                    "This track: {l:.1} LUFS → {:+.1} dB",
+                    sync::normalize_gain_db(l, target)
+                ),
+                None => "This track: not analyzed yet".into(),
+            };
+            Some(SettingsSlider {
+                value: format!("{target:.1} LUFS"),
+                ratio: sync::normalize_ratio(target),
+                ticks: [-30, -25, -20, -15, -10, -5]
+                    .iter()
+                    .map(|&v| (sync::normalize_ratio(v as f64), v.to_string()))
+                    .collect(),
+                hints: [measured, "Louder to the right · -14 streaming, -23 broadcast".into()],
+            })
+        }
+        3 => {
+            let target = ctx.bpm_sync_target_bpm;
+            let current = match ctx.current_bpm.and_then(|b| sync::bpm_sync_match(b, target).map(|m| (b, m))) {
+                Some((b, m)) => {
+                    let how = if m.factor > 1.0 {
+                        " (double time)"
+                    } else if m.factor < 1.0 {
+                        " (half time)"
+                    } else {
+                        ""
+                    };
+                    format!("This track: {b:.0} BPM → {:.2}×{how}", m.rate)
+                }
+                None => "This track: tempo not analyzed yet".into(),
+            };
+            Some(SettingsSlider {
+                value: format!("{target:.0} BPM"),
+                ratio: sync::bpm_ratio(target),
+                ticks: [40, 80, 120, 160, 200, 240]
+                    .iter()
+                    .map(|&v| (sync::bpm_ratio(v as f64), v.to_string()))
+                    .collect(),
+                hints: [current, "Half/double time is matched · speed 0.5–2×".into()],
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Ratio 0..1 de la barra de crossfade → ms en pasos de 500 (0–30 s).

@@ -3940,6 +3940,7 @@ dependencies = [
  "tracing",
  "walkdir",
  "winit",
+ "x11rb",
 ]
 
 [[package]]

@@ -100,6 +100,8 @@ enum SliderDrag {
     EqPreamp,
     UiScale,
     Crossfade,
+    NormalizeTarget,
+    BpmTarget,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -385,7 +387,13 @@ pub struct RustampApp {
     /// Desplazamiento (px) de la ventana Track Info y su botón Analyze.
     info_scroll: u32,
     info_content_h: u32,
-    info_analyze_btn: Option<(u32, u32, u32, u32)>,
+    info_actions: Vec<(crate::track_info::Rect, crate::track_info::InfoAction)>,
+    /// Información online (MusicBrainz + Wikipedia) de la pista actual.
+    online_enabled: bool,
+    online_key: Option<String>,
+    online_info: Option<rustamp_tools::online::OnlineInfo>,
+    online_error: Option<String>,
+    online_rx: Option<Receiver<(String, Result<rustamp_tools::online::OnlineInfo, String>)>>,
     /// Análisis masivo de la playlist en curso.
     batch_analysis_running: bool,
     /// Progreso del análisis masivo (completadas, totales).
@@ -512,7 +520,12 @@ impl RustampApp {
             track_info_rx: None,
             info_scroll: 0,
             info_content_h: 0,
-            info_analyze_btn: None,
+            info_actions: Vec::new(),
+            online_enabled: true,
+            online_key: None,
+            online_info: None,
+            online_error: None,
+            online_rx: None,
             batch_analysis_running: false,
             batch_analysis_progress: (0, 0),
             batch_analysis_rx: None,
@@ -569,6 +582,7 @@ impl RustampApp {
         self.pitch_lock = session.pitch_lock;
         self.mix_enabled = session.mix_enabled;
         self.mix_ms = session.crossfade_ms;
+        self.online_enabled = session.online_info;
         if self.mix_ms == 0 {
             self.mix_enabled = false;
         }
@@ -669,6 +683,7 @@ impl RustampApp {
             time_display: *self.state.time_display.read(),
             mix_enabled: self.mix_enabled,
             crossfade_ms: self.mix_ms,
+            online_info: self.online_enabled,
             normalize_enabled: self.normalize_enabled,
             normalize_target_lufs: self.normalize_target_lufs,
             bpm_sync_enabled: self.bpm_sync_enabled,
@@ -859,22 +874,22 @@ impl RustampApp {
     }
 
     /// Request redraw only for dirty, visible windows (single paint path: RedrawRequested).
+    fn kind_dirty(&self, kind: WinKind) -> bool {
+        match kind {
+            WinKind::Main => self.dirty_main,
+            WinKind::Playlist => self.dirty_playlist,
+            WinKind::Eq => self.dirty_eq,
+            WinKind::Settings => self.dirty_settings,
+            WinKind::Tools => self.dirty_tools,
+            WinKind::Speed => self.dirty_speed,
+            WinKind::Analysis => self.dirty_analysis,
+            WinKind::Reverse => self.dirty_reverse,
+        }
+    }
+
     fn request_dirty_redraws(&self) {
         for (window, ws) in &self.windows {
-            if !ws.visible {
-                continue;
-            }
-            let dirty = match ws.kind {
-                WinKind::Main => self.dirty_main,
-                WinKind::Playlist => self.dirty_playlist,
-                WinKind::Eq => self.dirty_eq,
-                WinKind::Settings => self.dirty_settings,
-                WinKind::Tools => self.dirty_tools,
-                WinKind::Speed => self.dirty_speed,
-                WinKind::Analysis => self.dirty_analysis,
-                WinKind::Reverse => self.dirty_reverse,
-            };
-            if dirty {
+            if ws.visible && self.kind_dirty(ws.kind) {
                 window.request_redraw();
             }
         }
@@ -1035,6 +1050,13 @@ impl RustampApp {
     /// (`_NET_WM_WINDOW_TYPE_UTILITY`): GNOME/KDE no la listan en el dock ni en
     /// Alt+Tab. En Windows, `WS_EX_TOOLWINDOW` vía `with_skip_taskbar`. En
     /// macOS el Dock ya muestra un solo icono por aplicación.
+    fn main_window(&self) -> Option<Arc<Window>> {
+        self.windows
+            .iter()
+            .find(|(_, ws)| ws.kind == WinKind::Main)
+            .map(|(w, _)| Arc::clone(w))
+    }
+
     fn secondary_window_attrs(
         attrs: winit::window::WindowAttributes,
     ) -> winit::window::WindowAttributes {
@@ -1088,7 +1110,27 @@ impl RustampApp {
         if let Some(pos) = self.window_pos.get(&kind).copied() {
             attrs = attrs.with_position(pos);
         }
+        // Windows: los paneles son "propiedad" de la principal, así que suben
+        // con ella al volver a la app (y se ocultan si se minimiza).
+        #[cfg(target_os = "windows")]
+        if kind != WinKind::Main {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Some(RawWindowHandle::Win32(h)) = self
+                .main_window()
+                .and_then(|w| w.window_handle().ok())
+                .map(|h| h.as_raw())
+            {
+                attrs = attrs.with_owner_window(h.hwnd.get());
+            }
+        }
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        #[cfg(target_os = "linux")]
+        if kind != WinKind::Main {
+            if let Some(main) = self.main_window() {
+                crate::x11_group::set_transient_for(&window, &main);
+            }
+        }
 
         // Classic stack: Main on top, EQ under it, Playlist under EQ.
         if kind != WinKind::Main && !self.window_pos.contains_key(&kind) {
@@ -1436,6 +1478,10 @@ impl RustampApp {
             .windows
             .iter()
             .any(|(_, ws)| ws.kind == WinKind::Tools && ws.visible);
+        let settings_open = self
+            .windows
+            .iter()
+            .any(|(_, ws)| ws.kind == WinKind::Settings && ws.visible);
 
         let ctx = ThemeContext {
             scale,
@@ -1465,6 +1511,7 @@ impl RustampApp {
             playlist_open,
             eq_open,
             tools_open,
+            settings_open,
             speed_open: self
                 .windows
                 .iter()
@@ -2826,6 +2873,16 @@ impl RustampApp {
                     self.set_crossfade_ms(ms);
                 }
             }
+            SliderDrag::NormalizeTarget => {
+                let lufs = rustamp_core::sync::normalize_lufs_from_ratio(
+                    self.theme.settings_slider_ratio(x, scale),
+                );
+                self.set_normalize_target(lufs);
+            }
+            SliderDrag::BpmTarget => {
+                let bpm = rustamp_core::sync::bpm_from_ratio(self.theme.settings_slider_ratio(x, scale));
+                self.set_bpm_target(bpm);
+            }
             SliderDrag::UiScale => {
                 let new_percent =
                     AppConfig::clamp_ui_scale_percent(self.theme.ui_scale_from_x(x, scale));
@@ -3659,6 +3716,7 @@ impl RustampApp {
                 }
                 other => {
                     let response = self.execute_dev_command(event_loop, other);
+                    self.mark_all_dirty();
                     if response_tx.send(response).is_err() {
                         tracing::warn!(target: "rustamp_ui", "dev API response channel closed");
                     }
@@ -3738,11 +3796,11 @@ impl RustampApp {
         x: i32,
         y: i32,
     ) {
-        // Any click inside the settings window repaints it (tab highlight,
-        // theme selection, scale slider, …).
-        if kind == WinKind::Settings {
-            self.dirty_settings = true;
-        }
+        // Cualquier clic en un botón repinta todas las ventanas visibles: un
+        // botón puede cambiar estados que se ven en otra (EQ ON, Mix, Normalize,
+        // Reverse…) y así ningún botón queda "pegado" hasta mover el ratón.
+        let _ = kind;
+        self.mark_all_dirty();
         match button {
             SkinButton::TitleDrag => {}
             SkinButton::Close => match kind {
@@ -3941,26 +3999,14 @@ impl RustampApp {
             SkinButton::AnalyzeAllPlaylist => {
                 self.run_playlist_analysis();
             }
-            SkinButton::SetNormalizeTarget(target) => {
-                self.normalize_target_lufs = target as f64;
-                self.dirty_normalize = true;
-                self.dirty_settings = true;
-                if self.normalize_enabled {
-                    self.apply_normalization_gain();
-                } else {
-                    self.status_message = format!("Normalize target: {target} LUFS");
-                }
+            SkinButton::NormalizeSlider => {
+                self.slider_drag = Some(SliderDrag::NormalizeTarget);
+                self.apply_slider_at(SliderDrag::NormalizeTarget, x, y);
             }
             SkinButton::NormalizeToggle => self.toggle_normalize_enabled(),
-            SkinButton::SetBpmTarget(target) => {
-                self.bpm_sync_target_bpm = target as f64;
-                self.dirty_bpm_sync = true;
-                self.dirty_settings = true;
-                if self.bpm_sync_enabled {
-                    self.apply_bpm_sync();
-                } else {
-                    self.status_message = format!("BPM sync target: {target} BPM");
-                }
+            SkinButton::BpmSlider => {
+                self.slider_drag = Some(SliderDrag::BpmTarget);
+                self.apply_slider_at(SliderDrag::BpmTarget, x, y);
             }
             SkinButton::BpmSyncToggle => self.toggle_bpm_sync_enabled(),
             SkinButton::ReverseToggle => {
@@ -3979,7 +4025,7 @@ impl RustampApp {
                 self.apply_slider_at(SliderDrag::Crossfade, x, y);
             }
 
-            SkinButton::Settings => self.show_window(WinKind::Settings, event_loop),
+            SkinButton::Settings => self.toggle_window(WinKind::Settings, event_loop),
             SkinButton::SettingsTab(tab) => {
                 self.settings_tab = tab;
                 self.dirty_settings = true;
@@ -4484,6 +4530,38 @@ impl RustampApp {
     /// Activa/desactiva el crossfade (Mix) desde cualquier punto de entrada.
     /// Duración del crossfade (0–30 s). 0 apaga la mezcla; cualquier otro
     /// valor la enciende con esa duración.
+    fn set_normalize_target(&mut self, lufs: f64) {
+        let lufs = rustamp_core::sync::clamp_normalize_lufs(lufs);
+        if (lufs - self.normalize_target_lufs).abs() < 0.01 {
+            return;
+        }
+        self.normalize_target_lufs = lufs;
+        self.dirty_normalize = true;
+        self.dirty_settings = true;
+        if self.normalize_enabled && self.current_lufs.is_some() {
+            self.apply_normalization_gain();
+        } else {
+            self.status_message = format!("Normalize target: {lufs:.1} LUFS");
+            self.persist_config();
+        }
+    }
+
+    fn set_bpm_target(&mut self, bpm: f64) {
+        let bpm = rustamp_core::sync::clamp_bpm(bpm);
+        if (bpm - self.bpm_sync_target_bpm).abs() < 0.01 {
+            return;
+        }
+        self.bpm_sync_target_bpm = bpm;
+        self.dirty_bpm_sync = true;
+        self.dirty_settings = true;
+        if self.bpm_sync_enabled && self.current_bpm.is_some() {
+            self.apply_bpm_sync();
+        } else {
+            self.status_message = format!("BPM sync target: {bpm:.0} BPM");
+            self.persist_config();
+        }
+    }
+
     fn set_crossfade_ms(&mut self, ms: u32) {
         let ms = ms.min(rustamp_core::session::MAX_CROSSFADE_MS);
         if ms > 0 {
@@ -4803,7 +4881,7 @@ impl RustampApp {
             self.dirty_normalize = true;
             return;
         };
-        let gain_db = (self.normalize_target_lufs - lufs).clamp(-12.0, 12.0);
+        let gain_db = rustamp_core::sync::normalize_gain_db(lufs, self.normalize_target_lufs);
         self.audio.send(PlayerCommand::SetNormalizationGainDb(gain_db as f32));
         self.status_message = format!("Normalización: {gain_db:+.1} dB");
         self.dirty_normalize = true;
@@ -4820,11 +4898,16 @@ impl RustampApp {
         if bpm <= 0.0 {
             return;
         }
-        // Se limita a ±25 % para que el tono siga siendo reconocible.
-        let rate = (self.bpm_sync_target_bpm / bpm).clamp(0.75, 1.25);
+        // Iguala a la par, a medio o a doble tiempo (lo que menos cambie la
+        // velocidad) y limita a 0.5–2×.
+        let Some(m) = rustamp_core::sync::bpm_sync_match(bpm, self.bpm_sync_target_bpm) else {
+            return;
+        };
+        let rate = m.rate;
         self.set_playback_rate(rate);
+        let how = if m.factor > 1.0 { ", doble tiempo" } else if m.factor < 1.0 { ", medio tiempo" } else { "" };
         self.status_message = format!(
-            "BPM sync: {bpm:.1} → {:.0} BPM ({rate:.2}×)",
+            "BPM sync: {bpm:.1} → {:.0} BPM ({rate:.2}×{how})",
             self.bpm_sync_target_bpm
         );
         self.dirty_bpm_sync = true;
@@ -5128,6 +5211,8 @@ impl ApplicationHandler<UiAction> for RustampApp {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UiAction) {
         self.handle_ui_action(event_loop, event);
+        // Teclas multimedia, bandeja y atajos globales: repintar ya.
+        self.mark_all_dirty();
     }
 
     fn window_event(
@@ -5192,7 +5277,12 @@ impl ApplicationHandler<UiAction> for RustampApp {
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput { event, .. } => {
+                let pressed = event.state == ElementState::Pressed;
                 self.handle_key(event_loop, event.logical_key, event.state);
+                if pressed {
+                    // Un atajo puede cambiar cualquier botón (Alt+5, R, S…).
+                    self.mark_all_dirty();
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = position;
@@ -5343,6 +5433,19 @@ impl ApplicationHandler<UiAction> for RustampApp {
                         let current = if self.mix_enabled { self.mix_ms as i32 } else { 0 };
                         let ms = (current + steps * 500).clamp(0, 30_000) as u32;
                         self.set_crossfade_ms(ms);
+                    } else if ws.kind == WinKind::Settings
+                        && (self.settings_tab == 2 || self.settings_tab == 3)
+                    {
+                        // Rueda: ±0.5 LUFS o ±1 BPM por paso.
+                        let steps = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => y.signum() as f64,
+                            MouseScrollDelta::PixelDelta(p) => p.y.signum(),
+                        };
+                        if self.settings_tab == 2 {
+                            self.set_normalize_target(self.normalize_target_lufs + steps * 0.5);
+                        } else {
+                            self.set_bpm_target(self.bpm_sync_target_bpm + steps);
+                        }
                     }
                 }
             }
@@ -5427,6 +5530,8 @@ impl ApplicationHandler<UiAction> for RustampApp {
             self.dirty_playlist = true;
         }
         self.poll_audio();
+        self.poll_online();
+        self.maybe_fetch_online();
         self.poll_file_dialogs();
         self.poll_dev_commands(event_loop);
 
@@ -5451,18 +5556,20 @@ impl ApplicationHandler<UiAction> for RustampApp {
 
         // Cap paint rate. Paint only via RedrawRequested (not here) so input can
         // interleave and we don't block the event loop inside about_to_wait.
-        if self.last_paint.elapsed() < UI_TICK {
+        // Solo cuentan las ventanas visibles: una oculta "sucia" no debe
+        // despertar el bucle cada 50 ms.
+        let any_dirty = self
+            .windows
+            .iter()
+            .any(|(_, ws)| ws.visible && self.kind_dirty(ws.kind));
+        if !any_dirty {
             return;
         }
-        let any_dirty = self.dirty_main
-            || self.dirty_playlist
-            || self.dirty_eq
-            || self.dirty_settings
-            || self.dirty_tools
-            || self.dirty_speed
-            || self.dirty_analysis
-            || self.dirty_reverse;
-        if !any_dirty {
+        if self.last_paint.elapsed() < UI_TICK {
+            // Se pintó hace nada: volver a despertar cuando toque, aunque no
+            // llegue ningún evento (antes el clic en un botón no se veía
+            // hasta mover el ratón).
+            event_loop.set_control_flow(ControlFlow::WaitUntil(self.last_paint + UI_TICK));
             return;
         }
         self.last_paint = Instant::now();
@@ -5947,6 +6054,17 @@ impl RustampApp {
             _ => crate::track_info::AnalysisView::Missing,
         };
         let title = if self.track_title.is_empty() { "No track" } else { self.track_title.as_str() };
+        let online = if !self.online_enabled {
+            crate::track_info::OnlineView::Off
+        } else if let Some(info) = &self.online_info {
+            crate::track_info::OnlineView::Ready(info)
+        } else if let Some(e) = &self.online_error {
+            crate::track_info::OnlineView::Failed(e)
+        } else if self.online_query().is_none() {
+            crate::track_info::OnlineView::Unavailable
+        } else {
+            crate::track_info::OnlineView::Loading
+        };
         let layout = crate::track_info::paint(
             img,
             &style,
@@ -5956,12 +6074,85 @@ impl RustampApp {
             title,
             self.track_info.as_ref(),
             view,
+            online,
         );
         self.info_content_h = layout.content_h;
-        self.info_analyze_btn = layout.analyze_button;
+        self.info_actions = layout.actions;
         // Que el scroll no quede más allá del contenido.
         let view_h = img.height().saturating_sub(top);
         self.info_scroll = self.info_scroll.min(layout.content_h.saturating_sub(view_h));
+    }
+
+    /// Artista y título para buscar online (etiquetas, o "Artista - Título").
+    fn online_query(&self) -> Option<(String, String)> {
+        let info = self.track_info.as_ref()?;
+        let tag = |k: &str| {
+            info.tags
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        match (tag("Artist"), tag("Title")) {
+            (Some(a), Some(t)) => Some((a, t)),
+            _ => {
+                let stem = info.path.file_stem()?.to_string_lossy().to_string();
+                let (a, t) = stem.split_once(" - ")?;
+                Some((a.trim().to_string(), t.trim().to_string()))
+            }
+        }
+    }
+
+    /// Lanza la consulta online si Track Info está abierta y aún no se hizo
+    /// para esta pista. Nunca bloquea: corre en un hilo.
+    fn maybe_fetch_online(&mut self) {
+        if !self.online_enabled || self.online_rx.is_some() {
+            return;
+        }
+        let open = self.windows.iter().any(|(_, ws)| ws.kind == WinKind::Analysis && ws.visible);
+        if !open {
+            return;
+        }
+        let Some((artist, title)) = self.online_query() else { return };
+        let key = format!("{artist}\u{1f}{title}");
+        if self.online_key.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        self.online_key = Some(key.clone());
+        self.online_info = None;
+        self.online_error = None;
+        self.dirty_analysis = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.online_rx = Some(rx);
+        let _ = std::thread::Builder::new().name("online-info".into()).spawn(move || {
+            let result = rustamp_tools::online::fetch(&artist, &title).map_err(|e| {
+                let msg = format!("{e:#}");
+                if msg.contains("dns") || msg.contains("connect") || msg.contains("timed out") {
+                    "offline".to_string()
+                } else {
+                    msg.chars().take(60).collect()
+                }
+            });
+            let _ = tx.send((key, result));
+        });
+    }
+
+    fn poll_online(&mut self) {
+        let Some(rx) = &self.online_rx else { return };
+        match rx.try_recv() {
+            Ok((key, result)) => {
+                self.online_rx = None;
+                if self.online_key.as_deref() == Some(key.as_str()) {
+                    match result {
+                        Ok(info) => self.online_info = Some(info),
+                        Err(e) => self.online_error = Some(e),
+                    }
+                    self.dirty_analysis = true;
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(_) => self.online_rx = None,
+        }
     }
 
     fn scroll_track_info(&mut self, delta_px: i32) {
@@ -5970,16 +6161,45 @@ impl RustampApp {
         self.dirty_analysis = true;
     }
 
-    /// Clic en "Analyze" de Track Info: vuelve a analizar la pista actual.
+    /// Clic en Track Info: Analyze, Show in folder, Online ON/OFF o un enlace.
     fn track_info_click(&mut self, x: i32, y: i32) -> bool {
-        let Some((bx, by, bw, bh)) = self.info_analyze_btn else { return false };
-        let (x, y) = (x as u32, y as u32);
-        if x >= bx && x < bx + bw && y >= by && y < by + bh {
-            self.run_current_track_analysis();
-            true
-        } else {
-            false
+        let (x, y) = (x.max(0) as u32, y.max(0) as u32);
+        let Some(action) = self
+            .info_actions
+            .iter()
+            .find(|((bx, by, bw, bh), _)| x >= *bx && x < bx + bw && y >= *by && y < by + bh)
+            .map(|(_, a)| a.clone())
+        else {
+            return false;
+        };
+        use crate::track_info::InfoAction;
+        match action {
+            InfoAction::Analyze => self.run_current_track_analysis(),
+            InfoAction::ShowInFolder => {
+                if let Some(p) = self.track_info.as_ref().map(|i| i.path.clone()) {
+                    self.status_message = match crate::reveal::show_in_folder(&p) {
+                        Ok(()) => "Opening the folder…".into(),
+                        Err(e) => format!("Could not open the folder: {e}"),
+                    };
+                }
+            }
+            InfoAction::ToggleOnline => {
+                self.online_enabled = !self.online_enabled;
+                if !self.online_enabled {
+                    self.online_key = None;
+                    self.online_info = None;
+                    self.online_error = None;
+                }
+                self.save_session(true);
+            }
+            InfoAction::OpenUrl(url) => {
+                if let Err(e) = crate::reveal::open_url(&url) {
+                    self.status_message = format!("Could not open the link: {e}");
+                }
+            }
         }
+        self.dirty_analysis = true;
+        true
     }
 
     fn progress_for(&self, kind: WinKind) -> Option<&rustamp_tools::commands::Progress> {

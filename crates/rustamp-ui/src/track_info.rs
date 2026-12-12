@@ -8,6 +8,7 @@ use image::RgbaImage;
 use rustamp_skin::modal::ModalStyle;
 use rustamp_skin::ui_font::{self, TextSize};
 use rustamp_tools::analysis::FullAnalysis;
+use rustamp_tools::online::OnlineInfo;
 
 /// Datos del archivo que no dependen del análisis (se leen al cambiar de pista).
 #[derive(Clone)]
@@ -45,12 +46,57 @@ pub enum AnalysisView<'a> {
 /// Rectángulo del botón "Analyze" (en coordenadas de la ventana, ya con scroll).
 pub type Rect = (u32, u32, u32, u32);
 
+/// Estado de la información online.
+pub enum OnlineView<'a> {
+    /// Desactivada por el usuario.
+    Off,
+    Loading,
+    Ready(&'a OnlineInfo),
+    /// Sin artista/título para buscar, o pista remota.
+    Unavailable,
+    Failed(&'a str),
+}
+
+/// Lo que se puede pulsar en la ventana.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InfoAction {
+    Analyze,
+    ShowInFolder,
+    ToggleOnline,
+    OpenUrl(String),
+}
+
 pub struct InfoLayout {
     /// Alto total del contenido (para el scroll).
     pub content_h: u32,
-    /// Botón para volver a analizar, si se ve.
-    pub analyze_button: Option<Rect>,
+    /// Zonas pulsables (coordenadas de ventana), ya recortadas al área visible.
+    pub actions: Vec<(Rect, InfoAction)>,
 }
+
+/// Etiquetas que se muestran como "Credits" (en este orden).
+const CREDIT_TAGS: &[&str] = &[
+    "Year",
+    "Release date",
+    "Original date",
+    "Composer",
+    "Lyricist",
+    "Writer",
+    "Original lyricist",
+    "Original artist",
+    "Performer",
+    "Conductor",
+    "Arranger",
+    "Producer",
+    "Engineer",
+    "Mix engineer",
+    "Remixer",
+    "Label",
+    "Catalog number",
+    "ISRC",
+    "Work",
+    "Mood",
+    "Language",
+];
 
 const COVER: u32 = 112;
 
@@ -65,6 +111,7 @@ pub fn paint(
     title: &str,
     info: Option<&TrackInfo>,
     analysis: AnalysisView<'_>,
+    online: OnlineView<'_>,
 ) -> InfoLayout {
     let s = scale.max(1);
     let sp = |v: u32| v * s / 100;
@@ -118,13 +165,13 @@ pub fn paint(
     let by = (y + cover_sz).saturating_sub(sp(22)).max(hy);
     let bw = sp(86);
     let bh = sp(20);
-    let mut analyze_button = None;
+    let mut actions: Vec<(Rect, InfoAction)> = Vec::new();
     if can_run {
         style.paint_button(&mut canvas, tx, by, bw, bh, false);
         let label = "Analyze";
         let lw = ui_font::measure_text(face, label, cap_px) as u32;
         style.draw_caption(&mut canvas, tx + bw.saturating_sub(lw) / 2, by + bh.saturating_sub(cap_px as u32) / 2, label, style.accent, s);
-        analyze_button = Some((tx, by, bw, bh));
+        actions.push(((tx, by, bw, bh), InfoAction::Analyze));
     }
     let sx = if can_run { tx + bw + sp(8) } else { tx };
     style.draw_caption(&mut canvas, sx, by + sp(5), &fit(face, &status, cap_px, w.saturating_sub(sx + pad)), style.muted, s);
@@ -154,6 +201,14 @@ pub fn paint(
             rows.push((k.to_string(), v));
         }
     };
+    // Créditos que vienen en las etiquetas del archivo.
+    let tag_credits: Vec<(String, String)> = CREDIT_TAGS
+        .iter()
+        .filter_map(|k| tag(k).map(|v| (k.to_string(), v.lines().next().unwrap_or("").trim().to_string())))
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+    section(&mut canvas, &mut y, "Credits", &tag_credits);
+
     if let AnalysisView::Ready(a) = &analysis {
         let mut tempo = Vec::new();
         push(&mut tempo, "BPM", a.bpm.map(|b| match a.bpm_confidence {
@@ -201,7 +256,107 @@ pub fn paint(
         push(&mut file, "Size", Some(format_bytes(i.file_size)));
         push(&mut file, "File", Some(fit_left(face, &i.path.display().to_string(), body_px, value_w)));
     }
+    let file_header_y = y + sp(6);
     section(&mut canvas, &mut y, "File", &file);
+    if info.is_some() {
+        // Botón "Show in folder" a la derecha del título de la sección.
+        let label = "Show in folder";
+        let lw = ui_font::measure_text(face, label, cap_px) as u32;
+        let bw = lw + sp(34);
+        let bh = sp(20);
+        let bx = w.saturating_sub(pad + bw);
+        let by = file_header_y.saturating_sub(sp(3));
+        style.paint_button(&mut canvas, bx, by, bw, bh, false);
+        folder_glyph(&mut canvas, bx + sp(8), by + sp(5), sp(16), sp(11), style.accent);
+        style.draw_caption(&mut canvas, bx + sp(28), by + bh.saturating_sub(cap_px as u32) / 2, label, style.accent, s);
+        actions.push(((bx, by, bw, bh), InfoAction::ShowInFolder));
+    }
+
+    // --- Información online (MusicBrainz + Wikipedia) ---
+    {
+        style.paint_divider(&mut canvas, pad, y, w - 2 * pad, sp(1).max(1));
+        y += sp(6);
+        style.draw_caption(&mut canvas, pad, y, "Online", style.accent, s);
+        // Interruptor ON/OFF a la derecha.
+        let on = !matches!(online, OnlineView::Off);
+        let label = if on { "Online info: ON" } else { "Online info: OFF" };
+        let lw = ui_font::measure_text(face, label, cap_px) as u32;
+        let bw = lw + sp(16);
+        let bh = sp(20);
+        let bx = w.saturating_sub(pad + bw);
+        let by = y.saturating_sub(sp(3));
+        style.paint_button(&mut canvas, bx, by, bw, bh, false);
+        style.draw_caption(&mut canvas, bx + sp(8), by + bh.saturating_sub(cap_px as u32) / 2, label, if on { style.accent } else { style.muted }, s);
+        actions.push(((bx, by, bw, bh), InfoAction::ToggleOnline));
+        y += line + sp(4);
+        let note = |canvas: &mut RgbaImage, y: &mut u32, text: &str| {
+            style.draw_caption(canvas, pad, *y, &fit(face, text, cap_px, w - 2 * pad), style.muted, s);
+            *y += line;
+        };
+        match &online {
+            OnlineView::Off => note(&mut canvas, &mut y, "Turn it on to look up credits and the artist bio (MusicBrainz, Wikipedia)."),
+            OnlineView::Loading => note(&mut canvas, &mut y, "Looking up MusicBrainz and Wikipedia…"),
+            OnlineView::Unavailable => note(&mut canvas, &mut y, "Needs artist and title tags to search."),
+            OnlineView::Failed(e) => note(&mut canvas, &mut y, &format!("Not available right now ({e})")),
+            OnlineView::Ready(o) if !o.found => note(&mut canvas, &mut y, "Not found on MusicBrainz."),
+            OnlineView::Ready(o) => {
+                let mut rows: Vec<(String, String)> = Vec::new();
+                match (&o.release_title, &o.release_date) {
+                    (Some(t), Some(d)) => rows.push(("First release".into(), format!("{t} ({d})"))),
+                    (None, Some(d)) => rows.push(("First release".into(), d.clone())),
+                    (Some(t), None) => rows.push(("First release".into(), t.clone())),
+                    _ => {}
+                }
+                if let Some(l) = &o.label {
+                    rows.push(("Label".into(), l.clone()));
+                }
+                for (role, names) in &o.credits {
+                    rows.push((role.clone(), names.clone()));
+                }
+                if !o.genres.is_empty() {
+                    rows.push(("Genres".into(), o.genres.join(", ")));
+                }
+                let about: Vec<&str> = [o.artist_country.as_deref(), o.artist_active.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                if let Some(n) = &o.artist_name {
+                    rows.push(("Artist".into(), if about.is_empty() { n.clone() } else { format!("{n} · {}", about.join(" · ")) }));
+                }
+                for (k, v) in &rows {
+                    style.draw_caption(&mut canvas, pad, y + sp(1), &fit(face, k, cap_px, value_x - pad - sp(6)), style.muted, s);
+                    style.draw_body(&mut canvas, value_x, y, &fit(face, v, body_px, value_w), style.text, s);
+                    y += line;
+                }
+                if let Some(summary) = &o.artist_summary {
+                    y += sp(6);
+                    for l in wrap(face, summary, body_px, w - 2 * pad).into_iter().take(14) {
+                        style.draw_body(&mut canvas, pad, y, &l, style.text, s);
+                        y += line;
+                    }
+                }
+                y += sp(6);
+                // Enlaces y atribución.
+                let mut lx = pad;
+                for (label, url) in [
+                    ("Wikipedia ↗", o.wikipedia_url.as_ref()),
+                    ("MusicBrainz ↗", o.recording_url.as_ref()),
+                ] {
+                    let Some(url) = url else { continue };
+                    let lw = ui_font::measure_text(face, label, cap_px) as u32;
+                    style.draw_caption(&mut canvas, lx, y, label, style.accent, s);
+                    ModalStyle::fill(&mut canvas, lx, y + cap_px as u32 + sp(1), lw, sp(1).max(1), style.accent);
+                    actions.push(((lx, y.saturating_sub(sp(2)), lw, cap_px as u32 + sp(6)), InfoAction::OpenUrl(url.clone())));
+                    lx += lw + sp(16);
+                }
+                y += line;
+                if o.artist_summary.is_some() {
+                    note(&mut canvas, &mut y, "Bio text from Wikipedia, CC BY-SA 4.0. Credits from MusicBrainz (CC0).");
+                }
+            }
+        }
+        y += sp(6);
+    }
 
     // Todas las etiquetas.
     if let Some(i) = info {
@@ -242,11 +397,42 @@ pub fn paint(
         ModalStyle::fill(img, sb_x, top, sb_w, view_h, style.input_bg);
         ModalStyle::fill(img, sb_x, thumb_y, sb_w, thumb_h, style.accent);
     }
-    let analyze_button = analyze_button.and_then(|(x, by, bw, bh)| {
-        let wy = (top + by).checked_sub(scroll)?;
-        (wy >= top && wy + bh <= h).then_some((x, wy, bw, bh))
-    });
-    InfoLayout { content_h, analyze_button }
+    let actions = actions
+        .into_iter()
+        .filter_map(|((x, by, bw, bh), a)| {
+            let wy = (top + by).checked_sub(scroll)?;
+            (wy >= top && wy + bh <= h).then_some(((x, wy, bw, bh), a))
+        })
+        .collect();
+    InfoLayout { content_h, actions }
+}
+
+/// Icono de carpeta dibujado a mano (pestaña + cuerpo).
+fn folder_glyph(img: &mut RgbaImage, x: u32, y: u32, w: u32, h: u32, c: [u8; 4]) {
+    let tab_h = (h / 4).max(2);
+    ModalStyle::fill(img, x, y, w * 2 / 5, tab_h + 1, c);
+    ModalStyle::fill(img, x, y + tab_h, w, h.saturating_sub(tab_h), c);
+}
+
+/// Parte un texto en líneas que caben en `max_w`.
+fn wrap(face: ui_font::UiTypeface, text: &str, px: f32, max_w: u32) -> Vec<String> {
+    let mut lines = Vec::new();
+    for para in text.lines() {
+        let mut cur = String::new();
+        for word in para.split_whitespace() {
+            let next = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+            if ui_font::measure_text(face, &next, px) as u32 <= max_w || cur.is_empty() {
+                cur = next;
+            } else {
+                lines.push(std::mem::take(&mut cur));
+                cur = word.to_string();
+            }
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+    }
+    lines
 }
 
 fn confidence_word(c: f64, low: f64, high: f64) -> &'static str {

@@ -37,6 +37,23 @@ Entre comillas, las palabras del usuario.
 | 20 | "aplasto el boton analyze en el reproductor… no sale nada… debería salir toda la info complementaria de la pista como todas las etiquetas id3 caratula, todo… reemplazar el nombre en ese botón por un ícono… track Analisis no se si debera ser el nombre de esa ventana... Quizás sería más información?" | ✅ la ventana pasa a llamarse **Track Info** (Info de pista): carátula, título/artista/álbum, todas las etiquetas, archivo y todo el análisis, en secciones con scroll (rueda); botón Analyze para repetir. El botón del reproductor es ahora un icono ⓘ (tooltip "Track info"); abre/cierra la ventana como antes y su estado se guarda. Arreglado: el botón no mostraba nada porque no leía la caché |
 | 21 | "crear un release en github y metes ahi los compilados de linux, windows y macos? es posible empacar todo en un solo archivo? porque existe rustamp-tools?… porque en linux no tiene ícono y sale una rueda dentada?… quizás hay que armar instaladores?" | ✅ un solo ejecutable (`rustamp tools …`), icono: Windows dentro del .exe, macOS en el .app, Linux con `.desktop` automático (`rustamp --install-desktop`); paquetes AppImage + tar.gz con install.sh, instalador Inno Setup + zip portable, .dmg universal; release v0.2.0 publicado (8 archivos; Linux probado en este PC, Windows/macOS compilados y empaquetados en CI) |
 
+## 🌙 Ronda 2026-12-12 — ajustes tras probar la 0.2.0
+
+| # | Pedido (palabras del usuario primero) | Estado |
+|---|--------|--------|
+| 22 | "el normalize, debe también tener una barra como el volumen, esos botones son muy estáticos. el rango debe ser amplio" | ⏳ |
+| 23 | "en el equalizer, cuando hago clic en el boton, se activa y desactiva, pero si no muevo el mouse, el boton no refleja el cambio." | ⏳ |
+| 24 | "cuando me cambio de app, y luego regreso a la app, se abre el reproductor, pero el resto de ventanas quedan como atrás... no se muestran/reactivan al reactivar la pantalla principal de la app" | ⏳ |
+| 25 | "en la info de la pista, se puede añadir año, info sobre quien escribió la canción… info acerca del artista de la cancion, etc... quizás se puede obtener info del internet, wikipedia" | ⏳ |
+| 26 | "aqui mismo en File en el info del archivo, podrías agregar un icono de folder para abrir el admin de archivos con el archivo seleccionado?" | ⏳ |
+| 27 | "En BPM Sync, igual que en los otros, debe ir una barra tipo volumen para elegir a que BPM debe operar... el rango debe ser amplio" | ⏳ |
+| 28 | "Los Playlist, se deben poder renombrar..." | ⏳ |
+| 29 | "En la lista de canciones del playlist o librería, también debería salir la longitud de las pistas el tiempo..." | ⏳ |
+| 30 | "al cambiar tamaño del playlist, cuando uno se ubica en la esquina, debería cambiar el cursor del mouse… durante el proceso de hacer resize… la pantalla momentáneamente se vuelve negra" | ⏳ |
+| 31 | "el icono del programa, sigue con una rueda dentada, eso se puede arreglar?" | ⏳ |
+| 32 | "boton de settings debería funcionar como los otros, activas se cambia de color y aparece ventana, y si cierras o vuelves a hacer clic en el mismo boton desactiva" | ⏳ |
+| 33 | "boton de repeat y repeat 1 se ve mal, arreglar cambiar por mejor icono, el 1 casi no se nota tampoco..." | ⏳ |
+
 ### ❓ Decisiones pendientes del usuario
 - **macOS: firma y notarización** — la app va sin notarizar (hace falta una cuenta de desarrollador de Apple, 99 USD/año). Se abre con clic derecho → Abrir. ¿Quieres pagarla?
 - **Windows: firma de código** — sin certificado, SmartScreen avisa la primera vez. Un certificado cuesta dinero; decir si interesa.

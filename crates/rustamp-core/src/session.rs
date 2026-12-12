@@ -79,6 +79,8 @@ pub struct SessionState {
     /// Pista que sonaba (ruta o URL) y posición, para retomarla en pausa.
     pub track: Option<String>,
     pub position_ms: u64,
+    /// Buscar créditos y biografía en internet (Track Info).
+    pub online_info: bool,
 }
 
 impl Default for SessionState {
@@ -98,6 +100,7 @@ impl Default for SessionState {
             equalizer: Equalizer::default(),
             eq_preset: None,
             settings_tab: 0,
+            online_info: true,
             windows: BTreeMap::new(),
             track: None,
             position_ms: 0,
@@ -145,12 +148,8 @@ impl SessionState {
             self.playback_rate = 1.0;
         }
         self.playback_rate = ((self.playback_rate.clamp(0.10, 4.0)) * 100.0).round() / 100.0;
-        if !self.normalize_target_lufs.is_finite() {
-            self.normalize_target_lufs = -14.0;
-        }
-        if !self.bpm_sync_target_bpm.is_finite() || self.bpm_sync_target_bpm <= 0.0 {
-            self.bpm_sync_target_bpm = 120.0;
-        }
+        self.normalize_target_lufs = crate::sync::clamp_normalize_lufs(self.normalize_target_lufs);
+        self.bpm_sync_target_bpm = crate::sync::clamp_bpm(self.bpm_sync_target_bpm);
         self.crossfade_ms = self.crossfade_ms.min(MAX_CROSSFADE_MS);
         let eq = &mut self.equalizer;
         eq.preamp_db = if eq.preamp_db.is_finite() { eq.preamp_db.clamp(-12.0, 12.0) } else { 0.0 };
