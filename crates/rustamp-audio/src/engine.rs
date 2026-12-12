@@ -13,7 +13,7 @@ use rustamp_core::player::PlayerStateMachine;
 use rustamp_plugin_host::PluginHost;
 
 use crate::convert::OutputConverter;
-use crate::decoder::{buffer_to_interleaved_f32, AudioDecoder};
+use crate::decoder::AudioDecoder;
 use crate::dsp::DspChain;
 use crate::spectrum::SpectrumAnalyzer;
 
@@ -142,13 +142,11 @@ fn decode_reversed(decoder: &mut AudioDecoder) -> ReversedPcm {
     let mut all: Vec<f32> = Vec::new();
     let mut rate = decoder.spec.rate;
     let mut ch = decoder.spec.channels.count().max(1);
-    while let Ok(Some(buf)) = decoder.next_buffer() {
-        let spec = *buf.spec();
+    while let Ok(Some((spec, interleaved))) = decoder.next_interleaved() {
         if spec.rate != 0 {
             rate = spec.rate;
         }
         ch = spec.channels.count().max(1);
-        let interleaved = buffer_to_interleaved_f32(&buf);
         if !interleaved.is_empty() {
             all.extend_from_slice(&interleaved);
         }
@@ -523,12 +521,10 @@ impl PlaybackContext {
         let Some(decoder) = &mut self.decoder else {
             return false;
         };
-        match decoder.next_buffer() {
-            Ok(Some(buf)) => {
-                let spec = *buf.spec();
+        match decoder.next_interleaved() {
+            Ok(Some((spec, interleaved))) => {
                 let rate = spec.rate;
                 let channels = spec.channels.count().max(1);
-                let interleaved = buffer_to_interleaved_f32(&buf);
                 if interleaved.is_empty() {
                     return false;
                 }
@@ -1075,6 +1071,7 @@ fn start_open(
                 MediaLocation::Local(p) => {
                     read_title(p).unwrap_or_else(|_| p.display().to_string())
                 }
+                MediaLocation::Cue(t) => t.display(),
                 MediaLocation::Remote(url) => url
                     .rsplit('/')
                     .find(|s| !s.is_empty() && *s != "view")

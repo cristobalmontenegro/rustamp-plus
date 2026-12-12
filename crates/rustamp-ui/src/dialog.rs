@@ -57,7 +57,7 @@ fn dialog_thread(rx: Receiver<DialogRequest>) {
                 let paths = rfd::FileDialog::new()
                     .add_filter(
                         "Audio",
-                        &["mp3", "flac", "ogg", "wav", "m4a", "aac", "opus", "wma", "ape", "wv", "aiff", "aif"],
+                        &["mp3", "flac", "ogg", "wav", "m4a", "aac", "opus", "wma", "ape", "wv", "aiff", "aif", "cue"],
                     )
                     .pick_files();
                 let _ = reply.send(paths);

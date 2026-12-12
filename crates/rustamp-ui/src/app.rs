@@ -681,6 +681,7 @@ impl RustampApp {
         match location {
             MediaLocation::Local(path) => path.to_string_lossy().into_owned(),
             MediaLocation::Remote(url) => url.clone(),
+            MediaLocation::Cue(t) => format!("{}#{}", t.sheet.to_string_lossy(), t.number),
         }
     }
 
@@ -1562,7 +1563,9 @@ impl RustampApp {
                         playing: Some(index) == current,
                         favorite: entry.favorite,
                         extra: if kind == WinKind::Playlist {
-                            let path = entry.location.as_path();
+                            // Una pista CUE es parte de un archivo grande: su
+                            // análisis sería el del disco entero.
+                            let path = entry.location.as_path().filter(|_| entry.location.as_cue().is_none());
                             let cached = path.and_then(|p| self.analysis_cache.get(p));
                             let tempo = cached.and_then(|e| {
                                 let bpm = e.full.as_ref().and_then(|f| f.bpm).or(e.bpm.map(f64::from))?;
@@ -5343,6 +5346,15 @@ impl RustampApp {
         progress.stage("Analizando", total);
         self.batch_progress = Some(progress.clone());
         let with_lyrics = self.lyrics_online && self.lyrics_analyze;
+        let lyric_tracks: Vec<PathBuf> = self
+            .state
+            .playlist
+            .read()
+            .entries()
+            .iter()
+            .filter(|e| e.location.as_cue().is_none())
+            .filter_map(|e| e.location.as_path().map(PathBuf::from))
+            .collect();
         std::thread::spawn(move || {
             let mut cache = rustamp_tools::cache::AnalysisCache::load();
             let mut analyzed = 0usize;
@@ -5379,7 +5391,7 @@ impl RustampApp {
                 format!("Análisis completado: {analyzed}/{total} pistas ({failed} sin resultado)")
             };
             if with_lyrics && !cancelled {
-                summary.push_str(&format!(" · {}", batch_lyrics(&tracks, &cache, &progress)));
+                summary.push_str(&format!(" · {}", batch_lyrics(&lyric_tracks, &cache, &progress)));
             }
             let _ = tx.send((analyzed, total, Some(summary)));
         });
@@ -5642,7 +5654,7 @@ impl RustampApp {
                     .map(|ext| {
                         matches!(
                             ext.to_ascii_lowercase().as_str(),
-                            "mp3" | "flac" | "ogg" | "oga" | "opus" | "wav" | "m4a" | "aac" | "wma" | "ape" | "wv" | "aiff" | "aif"
+                            "mp3" | "flac" | "ogg" | "oga" | "opus" | "wav" | "m4a" | "aac" | "wma" | "ape" | "wv" | "aiff" | "aif" | "cue"
                         )
                     })
                     .unwrap_or(false);
@@ -5650,6 +5662,13 @@ impl RustampApp {
                     on_disk.push(path.to_path_buf());
                 }
             }
+        }
+
+        // Las hojas CUE tapan su audio (si no, saldría dos veces).
+        let sheets: Vec<PathBuf> = on_disk.iter().filter(|p| rustamp_core::cue::is_cue(p)).cloned().collect();
+        if !sheets.is_empty() {
+            let covered = rustamp_core::cue::covered_files(&sheets);
+            on_disk.retain(|p| !covered.contains(p));
         }
 
         // 2) Quitar de la lista las pistas que ya no están en el disco.
@@ -5681,7 +5700,10 @@ impl RustampApp {
             .read()
             .entries()
             .iter()
-            .filter_map(|entry| entry.location.as_path().map(|path| path.to_path_buf()))
+            .flat_map(|entry| {
+                let sheet = entry.location.as_cue().map(|t| t.sheet.clone());
+                entry.location.as_path().map(|path| path.to_path_buf()).into_iter().chain(sheet)
+            })
             .collect();
         let mut new_paths: Vec<PathBuf> = on_disk
             .into_iter()
@@ -6447,19 +6469,33 @@ impl RustampApp {
         });
     }
 
+    /// Clave de la letra: la ruta, o "archivo#n" para una pista CUE.
+    fn lyrics_key(&self) -> Option<PathBuf> {
+        let loc = self.state.current_location.read();
+        let loc = loc.as_ref()?;
+        match loc.as_cue() {
+            Some(t) => Some(PathBuf::from(format!("{}#{}", t.file.to_string_lossy(), t.number))),
+            None => loc.as_path().map(Path::to_path_buf),
+        }
+    }
+
+    fn current_cue(&self) -> Option<rustamp_core::cue::CueTrack> {
+        self.state.current_location.read().as_ref().and_then(|l| l.as_cue().cloned())
+    }
+
     fn lyrics_visible(&self) -> bool {
         self.windows.iter().any(|(_, ws)| ws.kind == WinKind::Lyrics && ws.visible)
     }
 
     fn lyrics_offset(&self) -> i64 {
-        self.current_track_path()
+        self.lyrics_key()
             .and_then(|p| self.lyrics_offsets.get(&p.to_string_lossy().to_string()).copied())
             .unwrap_or(0)
     }
 
     fn set_lyrics_offset(&mut self, ms: i64) {
         let ms = ms.clamp(-crate::lyrics_view::OFFSET_MAX_MS, crate::lyrics_view::OFFSET_MAX_MS);
-        let Some(p) = self.current_track_path() else { return };
+        let Some(p) = self.lyrics_key() else { return };
         let key = p.to_string_lossy().to_string();
         if ms == 0 {
             self.lyrics_offsets.remove(&key);
@@ -6476,10 +6512,11 @@ impl RustampApp {
         if !self.lyrics_visible() || self.lyrics_rx.is_some() {
             return;
         }
-        let Some(path) = self.current_track_path() else { return };
+        let Some(path) = self.lyrics_key() else { return };
         if self.lyrics.as_ref().is_some_and(|(p, _)| *p == path) {
             return;
         }
+        let cue = self.current_cue();
         let online = self.lyrics_online;
         let (tx, rx) = std::sync::mpsc::channel();
         self.lyrics_rx = Some(rx);
@@ -6487,6 +6524,22 @@ impl RustampApp {
         self.dirty_lyrics = true;
         let duration = self.current_full.as_ref().map(|f| f.duration_s);
         let _ = std::thread::Builder::new().name("lyrics".into()).spawn(move || {
+            if let Some(t) = cue {
+                // Pista CUE: sin .lrc propio; en internet con sus datos de la hoja.
+                let result = if online {
+                    rustamp_tools::lyrics::fetch_lrclib(
+                        t.artist().unwrap_or(""),
+                        t.title.as_deref().unwrap_or(""),
+                        t.album.as_deref(),
+                        t.duration_ms().map(|ms| ms as f64 / 1000.0),
+                    )
+                    .map_err(|e| e.to_string())
+                } else {
+                    Ok(None)
+                };
+                let _ = tx.send((path, result));
+                return;
+            }
             let result = match rustamp_tools::lyrics::load_local(&path) {
                 Some(l) => Ok(Some(l)),
                 None if online => {
@@ -6512,10 +6565,10 @@ impl RustampApp {
         if let Some(rx) = self.lyrics_rx.as_ref() {
             if let Ok((path, result)) = rx.try_recv() {
                 self.lyrics_rx = None;
-                if Some(&path) == self.current_track_path().as_ref() {
+                if Some(&path) == self.lyrics_key().as_ref() {
                     match result {
                         Ok(l) => {
-                            if self.lyrics_online && self.lyrics_autosave {
+                            if self.lyrics_online && self.lyrics_autosave && self.current_cue().is_none() {
                                 if let Some(found) = l.as_ref().filter(|x| {
                                     x.source == rustamp_tools::lyrics::LyricsSource::Lrclib
                                         && !x.lines.iter().all(|line| line.text == "(instrumental)")
@@ -6574,7 +6627,8 @@ impl RustampApp {
         let top_units = if self.theme.id() == ThemeId::RustampClassic { 16 } else { 24 };
         let top = Self::sp(top_units, scale);
         let style = self.theme.modal_style();
-        let path = self.current_track_path();
+        let is_cue = self.current_cue().is_some();
+        let path = self.lyrics_key();
         let state = match (&path, &self.lyrics, &self.lyrics_error) {
             (None, _, _) => LyricsState::NoTrack,
             (Some(_), _, Some(e)) => LyricsState::Failed(e),
@@ -6583,6 +6637,7 @@ impl RustampApp {
             _ => LyricsState::Loading,
         };
         let can_save = matches!(&state, LyricsState::Ready(l) if l.source != rustamp_tools::lyrics::LyricsSource::LrcFile)
+            && !is_cue
             && path.as_ref().is_some_and(|p| !rustamp_tools::lyrics::lrc_path(p).exists());
         let save_name = path
             .as_ref()

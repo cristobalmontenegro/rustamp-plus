@@ -9,7 +9,7 @@ use rustamp_core::media_scan::scan_audio_dir;
 use rustamp_core::player::PlayerStateMachine;
 use rustamp_core::playlist::PlaylistEntry;
 
-const AUDIO_FILTER: &[&str] = &["mp3", "flac", "ogg", "wav", "m4a", "aac", "opus", "wma", "ape", "wv", "aiff", "aif"];
+const AUDIO_FILTER: &[&str] = &["mp3", "flac", "ogg", "wav", "m4a", "aac", "opus", "wma", "ape", "wv", "aiff", "aif", "cue"];
 
 pub fn pick_audio_files() -> Option<Vec<PathBuf>> {
     rfd::FileDialog::new()
@@ -237,6 +237,7 @@ pub fn download_entry_to_folder(
             std::fs::copy(src, &dest).map_err(|e| e.to_string())?;
             Ok(dest)
         }
+        MediaLocation::Cue(_) => Err("a CUE track is part of a bigger file; copy the whole album folder".into()),
         MediaLocation::Remote(url) => {
             let file_id = rustamp_audio::google_drive::file_id_from_location_url(url)
                 .ok_or_else(|| "not a Google Drive file URL".to_string())?;

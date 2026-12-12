@@ -1,6 +1,7 @@
 //! Core types and services for RustAMP.
 
 pub mod config;
+pub mod cue;
 pub mod dev;
 pub mod eq;
 pub mod events;

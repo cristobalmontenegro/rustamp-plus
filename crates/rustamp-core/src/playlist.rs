@@ -38,6 +38,26 @@ impl PlaylistEntry {
         }
     }
 
+    /// Una ruta normal, o todas las pistas si es una hoja .cue.
+    pub fn expand(path: PathBuf) -> Vec<Self> {
+        if crate::cue::is_cue(&path) {
+            return crate::cue::parse(&path)
+                .map(|tracks| tracks.into_iter().map(Self::from_cue).collect())
+                .unwrap_or_default();
+        }
+        vec![Self::from_path(path)]
+    }
+
+    pub fn from_cue(track: crate::cue::CueTrack) -> Self {
+        Self {
+            title: track.display(),
+            duration_ms: track.duration_ms(),
+            location: MediaLocation::Cue(Box::new(track)),
+            selected: false,
+            favorite: false,
+        }
+    }
+
     pub fn from_remote(url: String, title: String) -> Self {
         Self {
             location: MediaLocation::Remote(url),
@@ -51,7 +71,7 @@ impl PlaylistEntry {
     pub fn display_title(&self) -> String {
         match &self.location {
             MediaLocation::Local(p) => format_display_title(p, &self.title),
-            MediaLocation::Remote(_) => self.title.clone(),
+            MediaLocation::Remote(_) | MediaLocation::Cue(_) => self.title.clone(),
         }
     }
 
@@ -144,7 +164,7 @@ impl Playlist {
 
     pub fn add_paths<I: IntoIterator<Item = PathBuf>>(&mut self, paths: I) {
         for path in paths {
-            self.entries.push(PlaylistEntry::from_path(path));
+            self.entries.extend(PlaylistEntry::expand(path));
         }
         if self.shuffle {
             self.regenerate_shuffle_order();
@@ -154,7 +174,8 @@ impl Playlist {
     pub fn add_media<I: IntoIterator<Item = MediaLocation>>(&mut self, media: I) {
         for loc in media {
             match loc {
-                MediaLocation::Local(p) => self.entries.push(PlaylistEntry::from_path(p)),
+                MediaLocation::Local(p) => self.entries.extend(PlaylistEntry::expand(p)),
+                MediaLocation::Cue(t) => self.entries.push(PlaylistEntry::from_cue(*t)),
                 MediaLocation::Remote(u) => {
                     let title = u
                         .rsplit('/')
@@ -360,11 +381,15 @@ impl Playlist {
                 (MediaLocation::Local(a_path), MediaLocation::Local(b_path)) => {
                     a_path.file_name().unwrap_or_default().cmp(b_path.file_name().unwrap_or_default())
                 }
+                (MediaLocation::Cue(a), MediaLocation::Cue(b)) => {
+                    (a.file.file_name(), a.number).cmp(&(b.file.file_name(), b.number))
+                }
                 (MediaLocation::Remote(a_url), MediaLocation::Remote(b_url)) => a_url.cmp(b_url),
                 _ => std::cmp::Ordering::Equal,
             },
             PlaylistSort::Path => match (&a.location, &b.location) {
                 (MediaLocation::Local(a_path), MediaLocation::Local(b_path)) => a_path.cmp(b_path),
+                (MediaLocation::Cue(a), MediaLocation::Cue(b)) => (&a.file, a.number).cmp(&(&b.file, b.number)),
                 (MediaLocation::Remote(a_url), MediaLocation::Remote(b_url)) => a_url.cmp(b_url),
                 _ => std::cmp::Ordering::Equal,
             },
@@ -452,6 +477,8 @@ impl Playlist {
             writeln!(file, "#EXTINF:-1,{}", entry.display_title())?;
             match &entry.location {
                 MediaLocation::Local(p) => writeln!(file, "{}", p.display())?,
+                // M3U no tiene pistas virtuales: se guarda la hoja.
+                MediaLocation::Cue(t) => writeln!(file, "{}", t.sheet.display())?,
                 MediaLocation::Remote(u) => writeln!(file, "{u}")?,
             }
         }
@@ -507,6 +534,7 @@ impl Playlist {
             let n = i + 1;
             match &entry.location {
                 MediaLocation::Local(p) => writeln!(file, "File{}={}", n, p.display())?,
+                MediaLocation::Cue(t) => writeln!(file, "File{}={}", n, t.sheet.display())?,
                 MediaLocation::Remote(u) => writeln!(file, "File{}={u}", n)?,
             }
             writeln!(file, "Title{}={}", n, entry.display_title())?;
