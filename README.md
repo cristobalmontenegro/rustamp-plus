@@ -36,12 +36,17 @@ así el dock deja de mostrar una rueda dentada. Para rehacerlo o quitarlo:
   de volumen por pista o por álbum (con ReplayGain), sincronización por BPM,
   crossfade solapado de 0 a 30 s (también al saltar de pista), reproducción
   sin cortes (gapless) cuando no hay mezcla, ordenar playlists, playlists
-  inteligentes (tonalidad, BPM, más/nunca escuchadas, recientes), teclas
-  multimedia, y todo se recuerda al cerrar.
+  inteligentes (rápidas desde Ordenar o con reglas propias en Tools, que se
+  actualizan solas), hojas CUE, scrobbling a ListenBrainz/Last.fm (apagado
+  por defecto, Settings → Scrobble), teclas multimedia, y todo se recuerda al
+  cerrar. Formatos: MP3, FLAC, WAV, OGG, Opus, AAC/M4A, WavPack, APE, AIFF
+  (WMA si hay ffmpeg instalado).
 - **Letras** (botón junto a ⓘ, Alt+L): sincronizadas si hay `.lrc` o
   etiqueta SYLT; también texto simple (USLT). Búsqueda en LRCLIB solo si
   activas *Online*. Clic en una línea para ir a ese momento, barra de desfase
-  y *Save .lrc* (pide confirmación, nunca sobrescribe).
+  y *Save .lrc* (pide confirmación, nunca sobrescribe). En Settings → Lyrics:
+  guardar el .lrc solo al encontrarlo, y que *Analyze* busque las letras de
+  toda la playlist.
 - **Track Info** (botón ⓘ): carátula, todas las etiquetas y el análisis
   completo de la pista (BPM, tonalidad/Camelot, LUFS, LRA, picos, RMS, DR,
   ReplayGain, silencios, recortes, estado del archivo). Las pistas se analizan
@@ -49,8 +54,8 @@ así el dock deja de mostrar una rueda dentada. Para rehacerlo o quitarlo:
 - **Herramientas de biblioteca** (ventana *Tools* y `rustamp tools`):
   renombrar, organizar, consolidar, completar metadatos (MusicBrainz),
   duplicados (hash exacto + Chromaprint/AcoustID), editor de etiquetas (uno o
-  varios archivos, con avisos), convertir a FLAC/WAV (copias en
-  `convertido/`, originales intactos), descargar (pegar un enlace
+  varios archivos, con avisos), convertir a FLAC, WAV, MP3, OGG u Opus
+  (copias en `convertido/`, originales intactos), descargar (pegar un enlace
   de Spotify/YouTube en "+ URL") y comprobar dependencias. Siempre con vista
   previa (nada se toca), confirmación, avance paso a paso, historial y
   **Deshacer**; en la terminal simula por defecto (`--apply` para aplicar).
@@ -72,9 +77,25 @@ así el dock deja de mostrar una rueda dentada. Para rehacerlo o quitarlo:
 
 ### Dependencias externas
 
-Ninguna para reproducir ni analizar: todo el análisis se hace en Rust
-(`symphonia`, `ebur128`, `rusty-chromaprint`, `rustfft`). Solo las descargas
-usan `spotdl` (opcional; `rustamp tools deps` indica si está).
+Ninguna para reproducir, analizar ni convertir: todo va dentro del programa
+(`symphonia`, `ebur128`, `rusty-chromaprint`, `rustfft`; LAME, Vorbis y Opus
+para convertir). Solo las descargas usan `spotdl` (opcional; `rustamp tools
+deps` indica si está) y WMA usa `ffmpeg` si ya está instalado.
+
+### Last.fm (para quien compila)
+
+Last.fm necesita una API key de la aplicación. Se registra una vez en
+https://www.last.fm/api/account/create y se guarda en los secretos del
+repositorio (los pide sin mostrarlos):
+
+```bash
+gh secret set LASTFM_API_KEY
+gh secret set LASTFM_API_SECRET
+```
+
+El workflow *Release* los mete al compilar. Sin ellos, Last.fm aparece "not
+available in this build" y ListenBrainz funciona igual. Para una compilación
+local, exportar esas dos variables antes de `cargo build`.
 
 ### Estructura
 

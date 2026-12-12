@@ -2,6 +2,19 @@
 
 Las notas completas de cada versión están en `docs/release-notes/`.
 
+## 0.5.0 — 2026-12-12
+
+- Tools → Convertir: también MP3 (LAME), Ogg Vorbis y Opus, con calidades;
+  incluidos en el programa, sin instalar nada.
+- Formatos nuevos: Opus, WavPack, APE (WMA con ffmpeg si está instalado) y
+  hojas CUE (cada pista de la hoja es una entrada, corte exacto).
+- Playlists inteligentes con reglas propias (Tools → Playlists inteligentes),
+  vista previa y actualización automática.
+- Scrobbling a ListenBrainz y Last.fm, apagado por defecto (Settings → Scrobble).
+- Settings → Lyrics: guardar .lrc automáticamente; Analyze también busca letras.
+- MusicBrainz: sin errores 503 (ritmo de 1 consulta/s, reintentos y pausa).
+- Track Info: la valoración (POPM) se ve como estrellas; nombres legibles.
+
 ## 0.4.1 — 2026-12-12
 
 - Playlists inteligentes (Ordenar → Smart playlist): tonalidad que mezcla con
