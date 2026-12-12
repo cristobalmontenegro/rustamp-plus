@@ -2,6 +2,18 @@
 
 Las notas completas de cada versión están en `docs/release-notes/`.
 
+## 0.4.0 — 2026-12-12
+
+- Ventana de letras sincronizadas (.lrc, SYLT, USLT; LRCLIB opcional), clic
+  para ir a la línea, desfase por pista, guardar .lrc con confirmación.
+- Tools → Editar etiquetas: varios archivos o uno (filtro), Vaciar, carátula,
+  avisos al reemplazar o borrar, vista previa y deshacer.
+- Tools → Convertir formato: copias FLAC/WAV en `convertido/`, etiquetas y
+  carátula incluidas, nunca sobrescribe, deshacer.
+- Gapless: sin mezcla, la siguiente pista empieza sin silencio (Settings → Mix).
+- Botones EQ, Playlist y Tools como iconos en la ventana principal.
+- Dos instancias abiertas ya no fallan con los controles multimedia.
+
 ## 0.3.0 — 2026-12-12
 
 - Tools: panel nuevo con simular → confirmar → aplicar, historial y deshacer;

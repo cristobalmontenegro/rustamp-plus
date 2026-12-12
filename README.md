@@ -34,15 +34,22 @@ así el dock deja de mostrar una rueda dentada. Para rehacerlo o quitarlo:
 - **Añadidos**: velocidad 0.10–4.00× (paso 0.01×) con tono constante opcional,
   transponer ±12 semitonos, reproducción hacia atrás continua, normalización
   de volumen por pista o por álbum (con ReplayGain), sincronización por BPM,
-  crossfade solapado de 0 a 30 s (también al saltar de pista), ordenar
-  playlists, teclas multimedia, y todo se recuerda al cerrar.
+  crossfade solapado de 0 a 30 s (también al saltar de pista), reproducción
+  sin cortes (gapless) cuando no hay mezcla, ordenar playlists, teclas
+  multimedia, y todo se recuerda al cerrar.
+- **Letras** (botón junto a ⓘ, Alt+L): sincronizadas si hay `.lrc` o
+  etiqueta SYLT; también texto simple (USLT). Búsqueda en LRCLIB solo si
+  activas *Online*. Clic en una línea para ir a ese momento, barra de desfase
+  y *Save .lrc* (pide confirmación, nunca sobrescribe).
 - **Track Info** (botón ⓘ): carátula, todas las etiquetas y el análisis
   completo de la pista (BPM, tonalidad/Camelot, LUFS, LRA, picos, RMS, DR,
   ReplayGain, silencios, recortes, estado del archivo). Las pistas se analizan
   solas al reproducirlas; BPM y tonalidad salen también en la playlist.
 - **Herramientas de biblioteca** (ventana *Tools* y `rustamp tools`):
   renombrar, organizar, consolidar, completar metadatos (MusicBrainz),
-  duplicados (hash exacto + Chromaprint/AcoustID), descargar (pegar un enlace
+  duplicados (hash exacto + Chromaprint/AcoustID), editor de etiquetas (uno o
+  varios archivos, con avisos), convertir a FLAC/WAV (copias en
+  `convertido/`, originales intactos), descargar (pegar un enlace
   de Spotify/YouTube en "+ URL") y comprobar dependencias. Siempre con vista
   previa (nada se toca), confirmación, avance paso a paso, historial y
   **Deshacer**; en la terminal simula por defecto (`--apply` para aplicar).
@@ -54,6 +61,7 @@ así el dock deja de mostrar una rueda dentada. Para rehacerlo o quitarlo:
 | Alt+W / Alt+E / Alt+G | Ventana principal / Playlist / Ecualizador |
 | Alt+S / Alt+T | Settings / Tools |
 | Alt+2 | Track Info |
+| Alt+L | Letras |
 | Alt+3 | Normalización de volumen (opciones en Settings → Normalize) |
 | Alt+4 | Sincronización por BPM: tempo objetivo 40–240 (Settings → BPM Sync) |
 | Alt+5 (o Alt+R) | Reproducción hacia atrás |
