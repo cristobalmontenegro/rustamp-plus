@@ -35,7 +35,8 @@ así el dock deja de mostrar una rueda dentada. Para rehacerlo o quitarlo:
   transponer ±12 semitonos, reproducción hacia atrás continua, normalización
   de volumen por pista o por álbum (con ReplayGain), sincronización por BPM,
   crossfade solapado de 0 a 30 s (también al saltar de pista), reproducción
-  sin cortes (gapless) cuando no hay mezcla, ordenar playlists, teclas
+  sin cortes (gapless) cuando no hay mezcla, ordenar playlists, playlists
+  inteligentes (tonalidad, BPM, más/nunca escuchadas, recientes), teclas
   multimedia, y todo se recuerda al cerrar.
 - **Letras** (botón junto a ⓘ, Alt+L): sincronizadas si hay `.lrc` o
   etiqueta SYLT; también texto simple (USLT). Búsqueda en LRCLIB solo si

@@ -22,6 +22,11 @@ Detalle: `docs/release-notes/v0.4.0.md`.
 - Botones **EQ / Playlist / Tools** como iconos.
 - Dos instancias abiertas: sin error de los controles multimedia.
 
+### v0.4.1
+- **Playlists inteligentes** (Ordenar → Smart playlist): tonalidad que mezcla,
+  BPM ±6%, más escuchadas, nunca escuchadas, añadidas en 30 días. Siempre una
+  playlist nueva. Contador de reproducciones local.
+
 ## Cómo lo probé
 Siempre con una copia de la configuración (`XDG_CONFIG_HOME` aparte) y copias
 de canciones en una carpeta de pruebas; nunca con tu música ni tu config.
@@ -34,10 +39,11 @@ de canciones en una carpeta de pruebas; nunca con tu música ni tu config.
   los MP3 originales con el mismo md5 que antes.
 - Gapless: seno de 8 s partido en `a.wav` + `b.wav`, grabé la salida:
   8000 ms seguidos sin silencio; con *Short gap* aparecen ~20 ms.
+- Smart playlists: con Heaven (9B) sonando, "Key that mixes" creó una lista
+  con 8B, 9B y 10B; tras escuchar media canción, "Most played" la incluyó.
 - `cargo test --workspace --release` en verde; CI en Linux, Windows y macOS.
 
 ## Quedó para después
-- Playlists inteligentes (reglas + contador de reproducciones local).
 - Scrobbling (ListenBrainz; Last.fm necesita una API key propia → decisión tuya).
 - Lectura de hojas CUE (un archivo con varias pistas).
 - Conversión a MP3/OGG: no hay codificador libre en Rust puro; habría que

@@ -2,6 +2,13 @@
 
 Las notas completas de cada versión están en `docs/release-notes/`.
 
+## 0.4.1 — 2026-12-12
+
+- Playlists inteligentes (Ordenar → Smart playlist): tonalidad que mezcla con
+  la actual, BPM ±6%, más escuchadas, nunca escuchadas, añadidas en 30 días.
+  Siempre crean una playlist nueva.
+- Contador de reproducciones local (mitad de la pista o 4 minutos).
+
 ## 0.4.0 — 2026-12-12
 
 - Ventana de letras sincronizadas (.lrc, SYLT, USLT; LRCLIB opcional), clic
