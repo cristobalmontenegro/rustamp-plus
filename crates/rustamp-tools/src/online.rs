@@ -10,19 +10,14 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-const USER_AGENT: &str = concat!(
-    "RustAMP-Plus/",
-    env!("CARGO_PKG_VERSION"),
-    " (https://github.com/cristobalmontenegro/rustamp-plus)"
-);
+const USER_AGENT: &str = crate::mb::USER_AGENT;
 const CACHE_VERSION: u32 = 3;
 const RETRY_NOT_FOUND_SECS: u64 = 7 * 24 * 3600;
 
@@ -105,21 +100,13 @@ pub fn fetch(artist: &str, title: &str) -> Result<OnlineInfo> {
     Ok(info)
 }
 
-static MB_LAST: Mutex<Option<Instant>> = Mutex::new(None);
-
-/// GET a MusicBrainz respetando 1 consulta por segundo.
+/// GET a MusicBrainz: límite global de 1/s y reintentos (ver `crate::mb`).
 fn mb_get(client: &Client, url: &str) -> Result<Value> {
-    {
-        let mut last = MB_LAST.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(t) = *last {
-            let wait = Duration::from_millis(1100).saturating_sub(t.elapsed());
-            if !wait.is_zero() {
-                std::thread::sleep(wait);
-            }
-        }
-        *last = Some(Instant::now());
+    match crate::mb::get_json(client, url) {
+        Ok(Some(v)) => Ok(v),
+        Ok(None) => Ok(Value::Null),
+        Err(e) => Err(anyhow::Error::new(e)),
     }
-    get_json(client, url)
 }
 
 fn get_json(client: &Client, url: &str) -> Result<Value> {
@@ -149,7 +136,7 @@ fn lookup(client: &Client, artist: &str, title: &str) -> Result<OnlineInfo> {
     let mut info = OnlineInfo { version: CACHE_VERSION, fetched_at: now(), ..Default::default() };
     let query = format!("recording:\"{}\" AND artist:\"{}\"", lucene(title), lucene(artist));
     let url = format!(
-        "https://musicbrainz.org/ws/2/recording?query={}&limit=5&fmt=json",
+        "https://musicbrainz.org/ws/2/recording?query={}&limit=25&fmt=json",
         urlencoding::encode(&query)
     );
     let found = mb_get(client, &url)?;

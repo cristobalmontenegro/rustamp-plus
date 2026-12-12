@@ -13,7 +13,7 @@ use std::process::Command;
 
 const DEFAULT_REDIRECT_URI: &str = "http://localhost:8888/callback";
 const DEFAULT_ACOUSTID_KEY: &str = "cSpUJKpD";
-const DEFAULT_MUSICBRAINZ_UA: &str = "rustamp-tools/0.1.0 (https://github.com/cristobalmontenegro)";
+const DEFAULT_MUSICBRAINZ_UA: &str = crate::mb::USER_AGENT;
 
 /// Versión del esquema de `ui.json`. Al subirla, un archivo antiguo (sin el
 /// campo `version` o con una anterior) se reescribe en el siguiente arranque

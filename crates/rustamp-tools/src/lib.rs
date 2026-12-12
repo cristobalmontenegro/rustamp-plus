@@ -19,6 +19,7 @@ pub mod tags;
 pub mod tagfields;
 pub mod plan;
 pub mod loudness;
+pub mod mb;
 pub mod lyrics;
 pub mod util;
 

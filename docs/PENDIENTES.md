@@ -196,3 +196,8 @@ Entre comillas, las palabras del usuario.
 - `analysis.json`: Caché de BPM/LUFS/huellas indexada por ruta absoluta.
 - `ui.json`: Persistencia de configuración de ventanas adicionales.
 | 47 | "botones de Playlist, EQ y Tools pueden achicarse a icono. Tools una herramienta, EQ se puede por ultimo dejar las dos letras y Playlist poner PL o un ícono apropiado..." / "continua trabajando y termina / deja la version probada y funcional / push, commit, release" | ✅ 0.4.0 (Dark/Pixel: EQ en letras, iconos de lista y llave; Classic ya usa TL/EQ/PL) |
+| 48 | "en settings agregar opción para autosave lrc files, y podría haber otra opcion para que el Analyze del playlist genere los lrc de todos los archivos en la playlist..." | ⏳ |
+| 49 | "error 503, mirar adjunto" (Track Info → Online: MusicBrainz 503) | ⏳ |
+| 50 | "que fue que no terminas todos los pendientes?" → Opus, WavPack, APE, WMA, hojas CUE, editor de reglas de playlists inteligentes; Popularimeter crudo en Track Info | ⏳ |
+| 51 | "para convertir, si necesitas ffmpeg, eso debe haber disponible para win+mac+linux si eso no será un problema, pues lo incluyes, o puedes hacer una especie de librería en rust que lo maneje" → MP3/OGG/Opus sin instalar nada | ⏳ |
+| 52 | "ambos, si se puede" → scrobbling ListenBrainz (token) y Last.fm (conectar en el navegador), apagado por defecto | ⏳ |

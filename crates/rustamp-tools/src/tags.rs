@@ -312,6 +312,14 @@ pub fn all_text_tags(path: &Path) -> Vec<(String, String)> {
                 continue;
             }
             let name = item_key_name(&item.key());
+            let (name, value) = if name == "Popularimeter" {
+                match popm_text(&value) {
+                    Some(v) => ("Rating".to_string(), v),
+                    None => continue,
+                }
+            } else {
+                (name, value)
+            };
             if out.iter().any(|(n, v)| *n == name && *v == value) {
                 continue;
             }
@@ -386,7 +394,76 @@ fn item_key_name(key: &ItemKey) -> String {
         ItemKey::MusicBrainzReleaseGroupId => "MusicBrainz release group",
         ItemKey::ReplayGainTrackGain => "ReplayGain track",
         ItemKey::ReplayGainAlbumGain => "ReplayGain album",
-        other => return format!("{other:?}"),
+        other => return humanize_key(&format!("{other:?}")),
     };
     name.to_string()
+}
+
+/// "EncoderSettings" → "Encoder settings"; "REPLAYGAIN_TRACK_PEAK" →
+/// "Replaygain track peak".
+fn humanize_key(raw: &str) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = raw.chars().collect();
+    for (i, c) in chars.iter().enumerate() {
+        if *c == '_' || *c == ':' {
+            out.push(' ');
+            continue;
+        }
+        let prev_lower = i > 0 && chars[i - 1].is_lowercase();
+        if c.is_uppercase() && prev_lower {
+            out.push(' ');
+        }
+        out.extend(c.to_lowercase());
+    }
+    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut cs = out.chars();
+    match cs.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + cs.as_str(),
+        None => raw.to_string(),
+    }
+}
+
+/// POPM ("correo|valoración|reproducciones", valoración 0–255) en estrellas.
+/// Escalas usadas por los programas: 1/64/128/196/255 (Windows) o 1–5.
+pub fn popm_text(raw: &str) -> Option<String> {
+    let mut parts = raw.split('|');
+    let _email = parts.next()?;
+    let rating: u32 = parts.next()?.trim().parse().ok()?;
+    let count: u64 = parts.next().and_then(|c| c.trim().parse().ok()).unwrap_or(0);
+    let stars = match rating {
+        0 => 0,
+        r @ 2..=5 => r,
+        1..=31 => 1,
+        32..=95 => 2,
+        96..=159 => 3,
+        160..=223 => 4,
+        _ => 5,
+    };
+    if stars == 0 && count == 0 {
+        return None;
+    }
+    let mut text = if stars > 0 {
+        format!("{}{}", "★".repeat(stars as usize), "☆".repeat(5 - stars as usize))
+    } else {
+        "not rated".to_string()
+    };
+    if count > 0 {
+        text.push_str(&format!(" · played {count} time{}", if count == 1 { "" } else { "s" }));
+    }
+    Some(text)
+}
+
+#[cfg(test)]
+mod popm_tests {
+    use super::*;
+
+    #[test]
+    fn popm_and_names_are_readable() {
+        assert_eq!(popm_text("|3|0").as_deref(), Some("★★★☆☆"));
+        assert_eq!(popm_text("Windows Media Player 9 Series|255|12").as_deref(), Some("★★★★★ · played 12 times"));
+        assert_eq!(popm_text("x|196|1").as_deref(), Some("★★★★☆ · played 1 time"));
+        assert_eq!(popm_text("|0|0"), None);
+        assert_eq!(humanize_key("EncoderSettings"), "Encoder settings");
+        assert_eq!(humanize_key("REPLAYGAIN_TRACK_PEAK"), "Replaygain track peak");
+    }
 }

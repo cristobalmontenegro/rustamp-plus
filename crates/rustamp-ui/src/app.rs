@@ -7382,11 +7382,20 @@ impl RustampApp {
         self.online_rx = Some(rx);
         let _ = std::thread::Builder::new().name("online-info".into()).spawn(move || {
             let result = rustamp_tools::online::fetch(&artist, &title).map_err(|e| {
-                let msg = format!("{e:#}");
-                if msg.contains("dns") || msg.contains("connect") || msg.contains("timed out") {
-                    "offline".to_string()
-                } else {
-                    msg.chars().take(60).collect()
+                use rustamp_tools::mb::MbError;
+                match e.downcast_ref::<MbError>() {
+                    Some(MbError::Busy) => "MusicBrainz is busy (tried 4 times).".to_string(),
+                    Some(MbError::Offline) => "no connection to MusicBrainz.".to_string(),
+                    Some(MbError::Http(c)) => format!("MusicBrainz error {c}."),
+                    Some(MbError::BadData) => "unexpected answer from MusicBrainz.".to_string(),
+                    None => {
+                        let msg = format!("{e:#}");
+                        if msg.contains("dns") || msg.contains("connect") || msg.contains("timed out") {
+                            "no connection.".to_string()
+                        } else {
+                            msg.chars().take(60).collect()
+                        }
+                    }
                 }
             });
             let _ = tx.send((key, result));

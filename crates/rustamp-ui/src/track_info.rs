@@ -308,7 +308,7 @@ pub fn paint(
             OnlineView::Off => note(&mut canvas, &mut y, "Turn it on to look up credits and the artist bio (MusicBrainz, Wikipedia)."),
             OnlineView::Loading => note(&mut canvas, &mut y, "Looking up MusicBrainz and Wikipedia…"),
             OnlineView::Unavailable => note(&mut canvas, &mut y, "Needs artist and title tags to search."),
-            OnlineView::Failed(e) => note(&mut canvas, &mut y, &format!("Not available right now ({e})")),
+            OnlineView::Failed(e) => note(&mut canvas, &mut y, &format!("Not available right now: {e} It will try again next time you open this track.")),
             OnlineView::Ready(o) if !o.found => note(&mut canvas, &mut y, "Not found on MusicBrainz."),
             OnlineView::Ready(o) => {
                 let mut rows: Vec<(String, String)> = Vec::new();

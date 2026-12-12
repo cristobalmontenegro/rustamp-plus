@@ -7,7 +7,6 @@ use anyhow::{Context, Result, bail};
 use reqwest::blocking::Client;
 use serde_json::Value;
 use std::path::Path;
-use std::thread;
 use std::time::Duration;
 
 use crate::audio;
@@ -18,7 +17,6 @@ use crate::util;
 
 const MUSICBRAINZ_BASE: &str = "https://musicbrainz.org/ws/2";
 const COVERART_BASE: &str = "https://coverartarchive.org";
-const RATE_LIMIT_DELAY: Duration = Duration::from_millis(1100);
 
 pub fn run(ctx: &Ctx) -> Result<()> {
     let files = ctx.mp3s();
@@ -195,16 +193,7 @@ fn fill_from_musicbrainz(
         "   {} Buscando en MusicBrainz: {artist} — {title}",
         console::style("…").dim()
     );
-    let response = client
-        .get(&query)
-        .header("Accept", "application/json")
-        .send()
-        .context("falló la petición a MusicBrainz")?;
-    if !response.status().is_success() {
-        bail!("MusicBrainz respondió {}", response.status());
-    }
-    let value: Value = response.json().context("respuesta JSON inválida")?;
-    thread::sleep(RATE_LIMIT_DELAY);
+    let value: Value = crate::mb::get_json(client, &query)?.unwrap_or(Value::Null);
 
     let release = value
         .get("recordings")
@@ -322,16 +311,7 @@ fn fetch_genre(client: &Client, release_group_id: &str) -> Result<Option<String>
     let url = format!(
         "{MUSICBRAINZ_BASE}/release-group/{release_group_id}?inc=tags&fmt=json"
     );
-    let response = client
-        .get(&url)
-        .header("Accept", "application/json")
-        .send()
-        .context("falló la petición de género a MusicBrainz")?;
-    if !response.status().is_success() {
-        bail!("MusicBrainz respondió {}", response.status());
-    }
-    let value: Value = response.json().context("respuesta JSON inválida")?;
-    thread::sleep(RATE_LIMIT_DELAY);
+    let value: Value = crate::mb::get_json(client, &url)?.unwrap_or(Value::Null);
 
     let Some(tags) = value.get("tags").and_then(Value::as_array) else {
         return Ok(None);
