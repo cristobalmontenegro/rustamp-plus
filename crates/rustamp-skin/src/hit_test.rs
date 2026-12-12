@@ -70,6 +70,8 @@ pub enum SkinButton {
     BpmSyncButton,
     /// Settings → Normalize: modo (false = por pista, true = por álbum).
     NormalizeMode(bool),
+    /// Mix → sin mezcla: true = gapless, false = pequeño silencio.
+    GaplessMode(bool),
     /// Settings → Pitch: barra de transposición (−12…+12 semitonos).
     TransposeSlider,
     /// Settings → Pitch: calidad (0 rápida, 1 normal, 2 alta).

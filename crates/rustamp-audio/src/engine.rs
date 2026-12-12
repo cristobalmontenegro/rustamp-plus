@@ -216,6 +216,9 @@ struct PlaybackContext {
     tail_fade: (u64, u64),
     /// Fundido de entrada de la pista nueva (total, hechos).
     fade_in: Option<(u64, u64)>,
+    /// Gapless: `tail` suena entera, sin fundido, y la nueva empieza
+    /// justo cuando se acaba (sin silencio por la apertura).
+    tail_gapless: bool,
 }
 
 impl PlaybackContext {
@@ -241,6 +244,7 @@ impl PlaybackContext {
             tail: None,
             tail_fade: (0, 0),
             fade_in: None,
+            tail_gapless: false,
         }
     }
 
@@ -273,15 +277,44 @@ impl PlaybackContext {
         self.fade_in = Some((frames.max(1), 0));
     }
 
+    /// Gapless: lo que suena pasa a `tail` y se reproduce hasta el final;
+    /// la pista siguiente se abre ya y se encadena sin hueco.
+    fn begin_gapless(&mut self) {
+        self.begin_crossfade(1);
+        self.fade_in = None;
+        self.tail_gapless = true;
+    }
+
     /// Corta la mezcla en curso (stop, seek, cambio manual de pista…).
     fn cancel_crossfade(&mut self) {
         self.tail = None;
         self.fade_in = None;
+        self.tail_gapless = false;
     }
 
     /// Frames de salida con la mezcla solapada aplicada.
     fn read_mixed_frames(&mut self, frame_count: usize) -> Vec<f32> {
         let ch = self.output_channels.max(1);
+        if self.tail_gapless {
+            if let Some(tail) = self.tail.as_mut() {
+                let mut out = tail.read_output_frames(frame_count);
+                let tail_done = out.len() < frame_count * ch || tail.at_track_end();
+                if !tail_done {
+                    return out;
+                }
+                // Se acabó la saliente: el resto del bloque ya es la nueva.
+                self.tail = None;
+                self.tail_gapless = false;
+                out.truncate(out.len() / ch * ch);
+                let need = frame_count - out.len() / ch;
+                if need > 0 && self.is_loaded() {
+                    out.extend(self.read_output_frames(need));
+                }
+                out.resize(frame_count * ch, 0.0);
+                return out;
+            }
+            self.tail_gapless = false;
+        }
         let mut out = if self.is_loaded() {
             self.read_output_frames(frame_count)
         } else {
@@ -774,6 +807,25 @@ fn audio_thread(
                     ctx.lock().begin_crossfade(fade_ms);
                     advance_track(&state, &ctx, &event_tx, &playing, &open_tx, &open_gen, 1);
                 }
+                // Gapless (sin mezcla): abrir la siguiente un poco antes del
+                // final y encadenarla sin silencio.
+                let gapless = {
+                    let c = ctx.lock();
+                    fade_ms == 0
+                        && state.config.read().gapless
+                        && !c.paused
+                        && c.tail.is_none()
+                        && !c.reverse
+                        && !c.mem
+                        && c.decoder.is_some()
+                        && dur > GAPLESS_LEAD_MS * 2
+                        && c.position_ms() + GAPLESS_LEAD_MS >= dur
+                        && has_next_track(&state)
+                };
+                if gapless {
+                    ctx.lock().begin_gapless();
+                    advance_track(&state, &ctx, &event_tx, &playing, &open_tx, &open_gen, 1);
+                }
             }
 
             if playing.load(Ordering::Acquire) {
@@ -1139,6 +1191,9 @@ fn manual_fade_ms(state: &Arc<PlayerStateMachine>, ctx: &Arc<Mutex<PlaybackConte
     Some(cf.clamp(200, MANUAL_FADE_MAX_MS))
 }
 
+/// Gapless: cuánto antes del final se abre la pista siguiente.
+const GAPLESS_LEAD_MS: u64 = 1500;
+
 fn has_next_track(state: &Arc<PlayerStateMachine>) -> bool {
     let repeat = *state.repeat.read();
     if repeat != RepeatMode::Off {
@@ -1218,6 +1273,38 @@ mod tests {
         ctx.reverse = false;
         ctx.continue_at_ms(0);
         ctx
+    }
+
+    #[test]
+    fn gapless_plays_tail_to_the_end_then_next_without_silence() {
+        // A (1.0) con 100 frames por sonar; B (0.5) ya abierta.
+        let mut ctx = constant_ctx(1.0, 1000);
+        ctx.continue_at_ms(900);
+        ctx.begin_gapless();
+        {
+            // La saliente sigue leyendo su pista en memoria.
+            let t = ctx.tail.as_mut().unwrap();
+            t.mem = true;
+            t.reverse_total_frames = 1000;
+        }
+        // Mientras B no está, solo suena A, sin fundido.
+        let first = ctx.read_mixed_frames(40);
+        assert!(first.iter().all(|v| (*v - 1.0).abs() < 1e-6), "A cambió: {:?}", &first[..4]);
+        let b = constant_ctx(0.5, 3000);
+        let PlaybackContext { pcm_buffer, reverse_total_frames, .. } = b;
+        ctx.pcm_buffer = pcm_buffer;
+        ctx.reverse_total_frames = reverse_total_frames;
+        ctx.mem = true;
+        ctx.reverse = false;
+        ctx.position_samples = 0;
+        ctx.converter.configure(1000, 1, 1000, 1);
+        // Quedan 60 frames de A: el bloque de 100 es A y luego B, sin ceros.
+        let block = ctx.read_mixed_frames(100);
+        assert_eq!(block.len(), 100);
+        assert!(block.iter().all(|v| *v > 0.4), "hueco: {:?}", block);
+        assert!((block[0] - 1.0).abs() < 1e-6);
+        assert!((block[99] - 0.5).abs() < 1e-6, "B debe entrar entera, sin fundido: {:?}", &block[55..70]);
+        assert!(ctx.tail.is_none());
     }
 
     #[test]

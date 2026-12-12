@@ -158,6 +158,8 @@ pub struct ThemeContext<'a> {
     pub mix_enabled: bool,
     /// Normalize: false = por pista, true = por álbum.
     pub normalize_album: bool,
+    /// Sin mezcla: cambio de pista sin silencio.
+    pub gapless: bool,
     /// Línea con la ganancia aplicada y su origen (la calcula la app).
     pub normalize_status: &'a str,
     /// Transposición en semitonos (−12…+12).
@@ -198,6 +200,11 @@ pub struct SettingsSegmented {
 
 pub fn settings_segmented(ctx: &ThemeContext<'_>) -> Option<SettingsSegmented> {
     match ctx.settings_tab {
+        1 => Some(SettingsSegmented {
+            label: "Mix OFF",
+            options: &["Gapless", "Short gap"],
+            selected: usize::from(!ctx.gapless),
+        }),
         2 => Some(SettingsSegmented {
             label: "Mode",
             options: &["Track", "Album"],

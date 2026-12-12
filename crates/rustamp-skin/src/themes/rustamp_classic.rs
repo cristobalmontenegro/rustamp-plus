@@ -982,7 +982,7 @@ impl RustampClassicTheme {
             r.push(Self::settings_slider_hit(SkinButton::TransposeSlider, s));
         }
         let options = match tab {
-            2 => 2,
+            1 | 2 => 2,
             4 => 3,
             _ => 0,
         };
@@ -993,7 +993,9 @@ impl RustampClassicTheme {
                 y: sx(CLASSIC_SEGMENT_Y, s),
                 w: sx(w, s),
                 h: sx(18, s),
-                button: if tab == 2 {
+                button: if tab == 1 {
+                    SkinButton::GaplessMode(i == 0)
+                } else if tab == 2 {
                     SkinButton::NormalizeMode(i == 1)
                 } else {
                     SkinButton::PitchQuality(i as u8)

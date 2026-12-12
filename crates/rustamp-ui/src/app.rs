@@ -398,6 +398,7 @@ pub struct RustampApp {
     /// Objetivo de loudness para la normalización (LUFS).
     normalize_target_lufs: f64,
     normalize_album: bool,
+    gapless: bool,
     /// Ganancia aplicada y su origen (Settings y Track Info).
     normalize_status: String,
     /// Etiquetas ReplayGain y álbum de la pista actual (hilo aparte).
@@ -581,6 +582,7 @@ impl RustampApp {
             normalize_enabled: false,
             normalize_target_lufs: -16.0,
             normalize_album: false,
+            gapless: true,
             normalize_status: String::new(),
             loudness_info: None,
             loudness_rx: None,
@@ -686,6 +688,8 @@ impl RustampApp {
         self.normalize_enabled = session.normalize_enabled;
         self.normalize_target_lufs = session.normalize_target_lufs;
         self.normalize_album = session.normalize_album;
+        self.gapless = session.gapless;
+        self.state.config.write().gapless = session.gapless;
         self.transpose_semitones = session.transpose_semitones;
         self.stretch_quality = session.stretch_quality;
         self.bpm_sync_enabled = session.bpm_sync_enabled;
@@ -791,6 +795,7 @@ impl RustampApp {
             normalize_enabled: self.normalize_enabled,
             normalize_target_lufs: self.normalize_target_lufs,
             normalize_album: self.normalize_album,
+            gapless: self.gapless,
             transpose_semitones: self.transpose_semitones,
             stretch_quality: self.stretch_quality,
             bpm_sync_enabled: self.bpm_sync_enabled,
@@ -1664,6 +1669,7 @@ impl RustampApp {
             pitch_lock: self.pitch_lock,
             mix_enabled: self.mix_enabled,
             normalize_album: self.normalize_album,
+            gapless: self.gapless,
             normalize_status: &self.normalize_status,
             transpose_semitones: self.transpose_semitones,
             stretch_quality: self.stretch_quality,
@@ -4414,6 +4420,16 @@ impl RustampApp {
                 self.begin_slider(SliderDrag::NormalizeTarget, x, y);
             }
             SkinButton::NormalizeToggle => self.toggle_normalize_enabled(),
+            SkinButton::GaplessMode(on) => {
+                if self.gapless != on {
+                    self.gapless = on;
+                    self.state.config.write().gapless = on;
+                    self.status_message =
+                        if on { "Without mix: gapless".into() } else { "Without mix: short gap".into() };
+                    self.save_session(true);
+                }
+                self.dirty_settings = true;
+            }
             SkinButton::NormalizeMode(album) => {
                 if self.normalize_album != album {
                     self.normalize_album = album;

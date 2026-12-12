@@ -26,6 +26,13 @@ pub struct AppConfig {
     /// Normalization gain in dB applied on top of the user's volume (0.0 = off).
     #[serde(default)]
     pub normalization_gain_db: f32,
+    /// Sin mezcla: la pista siguiente se abre antes y empieza sin silencio.
+    #[serde(default = "default_true")]
+    pub gapless: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_ui_scale_percent() -> u32 {
@@ -53,6 +60,7 @@ impl Default for AppConfig {
             legacy_ui_scale: None,
             ui_scale_calib: Self::UI_SCALE_CALIB,
             normalization_gain_db: 0.0,
+            gapless: true,
         }
     }
 }

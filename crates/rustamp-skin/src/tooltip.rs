@@ -64,6 +64,8 @@ pub fn tooltip_for(button: SkinButton) -> &'static str {
         SkinButton::SpeedReset => "Click: reset speed to 1.00× (range 0.10×–4.00×)",
         SkinButton::TogglePitchLock => "Pitch lock: change the speed without changing the key · settings in Settings → Pitch",
         SkinButton::BpmSyncButton => "BPM Sync: match the tempo to the target · right-click: Settings → BPM Sync",
+        SkinButton::GaplessMode(true) => "Gapless: with Mix OFF the next song starts with no silence (live albums, DJ mixes)",
+        SkinButton::GaplessMode(false) => "Short gap: with Mix OFF there is a brief pause between songs",
         SkinButton::NormalizeMode(false) => "Track: every song plays at the same loudness",
         SkinButton::NormalizeMode(true) => "Album: one gain per album, keeps the quiet and loud songs as mastered",
         SkinButton::TransposeSlider => "Transpose −12…+12 semitones without changing the speed · double-click: 0",

@@ -1002,7 +1002,7 @@ impl DarkStudioTheme {
         }
         // Control segmentado (Normalize: modo; Pitch: calidad).
         let options = match tab {
-            2 => 2,
+            1 | 2 => 2,
             4 => 3,
             _ => 0,
         };
@@ -1013,7 +1013,9 @@ impl DarkStudioTheme {
                 y: sx(SEGMENT_Y, s),
                 w: sx(w, s),
                 h: sx(20, s),
-                button: if tab == 2 {
+                button: if tab == 1 {
+                    SkinButton::GaplessMode(i == 0)
+                } else if tab == 2 {
                     SkinButton::NormalizeMode(i == 1)
                 } else {
                     SkinButton::PitchQuality(i as u8)

@@ -69,6 +69,8 @@ pub struct SessionState {
     pub normalize_target_lufs: f64,
     /// Normalizar por álbum (false = por pista).
     pub normalize_album: bool,
+    /// Sin mezcla: cambio de pista sin silencio (gapless).
+    pub gapless: bool,
     /// Transposición en semitonos (−12…+12).
     pub transpose_semitones: f64,
     /// Calidad del pitch fijo: 0 rápida, 1 normal, 2 alta.
@@ -105,6 +107,7 @@ impl Default for SessionState {
             normalize_enabled: false,
             normalize_target_lufs: -14.0,
             normalize_album: false,
+            gapless: true,
             transpose_semitones: 0.0,
             stretch_quality: 1,
             bpm_sync_enabled: false,
