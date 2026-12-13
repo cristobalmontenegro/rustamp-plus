@@ -2,6 +2,14 @@
 
 Las notas completas de cada versión están en `docs/release-notes/`.
 
+## 0.5.2 — 2026-12-13
+
+- Playlists inteligentes: arreglado que la regla quedara vacía (el ejemplo
+  gris parecía un valor). Reglas con valor inicial, barra para números,
+  listas para campo/condición/tonalidad, sugerencias de género y artista,
+  vista previa en vivo con "X de N" y tabla de pistas, "Analizar ahora", y
+  la playlist guardada se abre en la ventana Playlist.
+
 ## 0.5.1 — 2026-12-13
 
 - Primera versión publicada de la serie 0.5 (0.5.0 no se publicó): incluye

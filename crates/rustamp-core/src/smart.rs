@@ -76,18 +76,50 @@ impl Field {
         }
     }
 
-    /// Ejemplo para la casilla vacía.
+    /// Ejemplo para la casilla vacía (se ve como "ej. …", no como un valor).
     pub fn hint(self) -> &'static str {
         match self {
-            Field::Bpm => "120",
-            Field::Key => "8A",
-            Field::Genre => "rock",
-            Field::Year => "1990",
-            Field::Artist => "nombre",
-            Field::Loudness => "-14",
-            Field::Duration => "4",
-            Field::PlayCount => "3",
-            Field::LastPlayed | Field::DateAdded => "30",
+            Field::Bpm => "ej. 120",
+            Field::Key => "ej. 8A",
+            Field::Genre => "escribe, p. ej. rock",
+            Field::Year => "ej. 1990",
+            Field::Artist => "escribe un nombre",
+            Field::Loudness => "ej. -14",
+            Field::Duration => "ej. 4",
+            Field::PlayCount => "ej. 3",
+            Field::LastPlayed | Field::DateAdded => "ej. 30",
+        }
+    }
+
+    /// Campo de números: (mínimo, máximo, paso) para la barra.
+    pub fn range(self) -> Option<(f64, f64, f64)> {
+        match self {
+            Field::Bpm => Some((60.0, 200.0, 1.0)),
+            Field::Year => Some((1950.0, 2030.0, 1.0)),
+            Field::Loudness => Some((-30.0, -3.0, 0.5)),
+            Field::Duration => Some((0.0, 15.0, 0.5)),
+            Field::PlayCount => Some((0.0, 50.0, 1.0)),
+            Field::LastPlayed | Field::DateAdded => Some((1.0, 365.0, 1.0)),
+            Field::Key | Field::Genre | Field::Artist => None,
+        }
+    }
+
+    /// Valores con los que empieza una regla nueva, para que la vista previa
+    /// muestre algo enseguida. Texto libre (género, artista) empieza vacío.
+    pub fn defaults(self, op: Op) -> (&'static str, &'static str) {
+        match (self, op) {
+            (Field::Bpm, Op::Between) => ("100", "130"),
+            (Field::Bpm, _) => ("120", ""),
+            (Field::Year, Op::Between) => ("1990", "1999"),
+            (Field::Year, _) => ("2000", ""),
+            (Field::Loudness, Op::Between) => ("-16", "-8"),
+            (Field::Loudness, _) => ("-14", ""),
+            (Field::Duration, Op::Between) => ("3", "5"),
+            (Field::Duration, _) => ("4", ""),
+            (Field::PlayCount, _) => ("1", ""),
+            (Field::LastPlayed | Field::DateAdded, _) => ("30", ""),
+            (Field::Key, _) => ("8A", ""),
+            (Field::Genre | Field::Artist, _) => ("", ""),
         }
     }
 
@@ -134,7 +166,38 @@ pub struct Rule {
 
 impl Rule {
     pub fn new(field: Field) -> Self {
-        Self { field, op: field.ops()[0], value: String::new(), value2: String::new() }
+        let op = field.ops()[0];
+        let (a, b) = field.defaults(op);
+        Self { field, op, value: a.to_string(), value2: b.to_string() }
+    }
+
+    /// Cambia el campo; el operador y los valores vuelven a los de por defecto.
+    pub fn set_field(&mut self, field: Field) {
+        if field != self.field {
+            *self = Rule::new(field);
+        }
+    }
+
+    /// Cambia el operador; completa el segundo valor si "entre" lo necesita.
+    pub fn set_op(&mut self, op: Op) {
+        if !self.field.ops().contains(&op) || op == self.op {
+            return;
+        }
+        self.op = op;
+        let (a, b) = self.field.defaults(op);
+        if self.value.trim().is_empty() {
+            self.value = a.to_string();
+        }
+        if op.values() >= 2 && self.value2.trim().is_empty() {
+            // Un rango razonable a partir del primer valor.
+            self.value2 = match (self.field.range(), self.value.trim().replace(',', ".").parse::<f64>()) {
+                (Some((_, max, step)), Ok(v)) => {
+                    let span = ((max - v) / 4.0).max(step);
+                    fmt_num((v + span).min(max), step)
+                }
+                _ => b.to_string(),
+            };
+        }
     }
 
     /// Siguiente campo (el operador vuelve al de por defecto).
@@ -325,6 +388,23 @@ impl SmartPlaylist {
 
 /// Tonalidades que mezclan bien (rueda Camelot): la misma, ±1 número con
 /// la misma letra, o el mismo número con la otra letra.
+/// Las 24 tonalidades de la rueda Camelot (A = menor, B = mayor).
+pub const CAMELOT_KEYS: [&str; 24] = [
+    "1A", "2A", "3A", "4A", "5A", "6A", "7A", "8A", "9A", "10A", "11A", "12A", "1B", "2B", "3B", "4B", "5B", "6B",
+    "7B", "8B", "9B", "10B", "11B", "12B",
+];
+
+/// Número para una casilla: sin decimales si el paso es entero.
+pub fn fmt_num(v: f64, step: f64) -> String {
+    if step >= 1.0 {
+        format!("{}", v.round() as i64)
+    } else {
+        let r = (v / step).round() * step;
+        let t = format!("{r:.1}");
+        t.trim_end_matches(".0").to_string()
+    }
+}
+
 pub fn camelot_compatible(a: &str, b: &str) -> bool {
     let parse = |c: &str| -> Option<(i32, char)> {
         let c = c.trim().to_uppercase();

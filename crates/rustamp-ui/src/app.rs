@@ -5379,6 +5379,15 @@ impl RustampApp {
         if self.batch_analysis_running {
             return;
         }
+        let lyric_tracks: Vec<PathBuf> = self
+            .state
+            .playlist
+            .read()
+            .entries()
+            .iter()
+            .filter(|e| e.location.as_cue().is_none())
+            .filter_map(|e| e.location.as_path().map(PathBuf::from))
+            .collect();
         let tracks: Vec<PathBuf> = self
             .state
             .playlist
@@ -5391,6 +5400,42 @@ impl RustampApp {
             self.status_message = "No hay pistas locales para analizar".into();
             return;
         }
+        let with_lyrics = self.lyrics_online && self.lyrics_analyze;
+        self.start_batch_analysis(tracks, if with_lyrics { lyric_tracks } else { Vec::new() });
+    }
+
+    /// Playlists inteligentes: analizar las pistas a las que les falta BPM,
+    /// tono o volumen (las de la vista previa que no se pueden comprobar).
+    fn smart_analyze_missing(&mut self) {
+        if self.batch_analysis_running {
+            return;
+        }
+        let Some(facts) = self.smart_facts.clone() else { return };
+        let tracks: Vec<PathBuf> = facts
+            .iter()
+            .filter(|(e, f)| e.location.as_cue().is_none() && (f.bpm.is_none() || f.key.is_none() || f.lufs.is_none()))
+            .filter_map(|(e, _)| e.location.as_path().map(PathBuf::from))
+            .collect();
+        if tracks.is_empty() {
+            return;
+        }
+        self.start_batch_analysis(tracks, Vec::new());
+        self.tools_panel.smart_preview.analyzing = self.smart_analyzing_progress();
+        self.dirty_tools = true;
+    }
+
+    fn smart_analyzing_progress(&self) -> Option<(usize, usize)> {
+        if !self.batch_analysis_running {
+            return None;
+        }
+        let (_, total) = self.batch_analysis_progress;
+        let done = self.batch_progress.as_ref().map(|p| p.snapshot().0).unwrap_or(0);
+        Some((done, total))
+    }
+
+    /// Analiza estas pistas en segundo plano (las ya analizadas se saltan) y,
+    /// si `lyric_tracks` no está vacío, busca también sus letras.
+    fn start_batch_analysis(&mut self, tracks: Vec<PathBuf>, lyric_tracks: Vec<PathBuf>) {
         let total = tracks.len();
         let (tx, rx) = std::sync::mpsc::channel();
         self.batch_analysis_rx = Some(rx);
@@ -5402,16 +5447,7 @@ impl RustampApp {
         let progress = rustamp_tools::commands::Progress::default();
         progress.stage("Analizando", total);
         self.batch_progress = Some(progress.clone());
-        let with_lyrics = self.lyrics_online && self.lyrics_analyze;
-        let lyric_tracks: Vec<PathBuf> = self
-            .state
-            .playlist
-            .read()
-            .entries()
-            .iter()
-            .filter(|e| e.location.as_cue().is_none())
-            .filter_map(|e| e.location.as_path().map(PathBuf::from))
-            .collect();
+        let with_lyrics = !lyric_tracks.is_empty();
         std::thread::spawn(move || {
             let mut cache = rustamp_tools::cache::AnalysisCache::load();
             let mut analyzed = 0usize;
@@ -5987,6 +6023,7 @@ impl ApplicationHandler<UiAction> for RustampApp {
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput { event, .. } => {
+                tracing::debug!(key = ?event.logical_key, state = ?event.state, "keyboard input");
                 let pressed = event.state == ElementState::Pressed;
                 self.handle_key(event_loop, event.logical_key, event.state);
                 if pressed {
@@ -6042,6 +6079,9 @@ impl ApplicationHandler<UiAction> for RustampApp {
                 if let Some(drag) = self.slider_drag {
                     self.apply_slider_at(drag, x, y);
                 }
+                if self.tools_panel.drag_to(x) {
+                    self.dirty_tools = true;
+                }
                 let over_playlist = self
                     .windows
                     .iter()
@@ -6083,6 +6123,7 @@ impl ApplicationHandler<UiAction> for RustampApp {
                         }
                         ElementState::Released => {
                             self.slider_drag = None;
+                            self.tools_panel.end_drag();
                             self.speed_hold = None;
                             self.playlist_drag_from = None;
                             // Final snap pass when the title-bar drag ends (may re-dock).
@@ -7344,6 +7385,9 @@ impl RustampApp {
             match rx.try_recv() {
                 Ok(facts) => {
                     self.smart_facts_rx = None;
+                    let (genres, artists) = smart_suggestions(&facts);
+                    self.tools_panel.smart_genres = genres;
+                    self.tools_panel.smart_artists = artists;
                     self.smart_facts = Some(std::sync::Arc::new(facts));
                     self.tools_panel.smart_changed = true;
                 }
@@ -7352,6 +7396,13 @@ impl RustampApp {
             }
         }
         let editor = self.smart_editor_open();
+        if editor {
+            let a = self.smart_analyzing_progress();
+            if a != self.tools_panel.smart_preview.analyzing {
+                self.tools_panel.smart_preview.analyzing = a;
+                self.dirty_tools = true;
+            }
+        }
         let need = self.smart_refresh_pending && !self.tools_panel.smart_saved.is_empty()
             || editor && self.tools_panel.smart_changed;
         if !need {
@@ -7379,16 +7430,38 @@ impl RustampApp {
         if editor && self.tools_panel.smart_changed {
             self.tools_panel.smart_changed = false;
             let rule = &self.tools_panel.smart_edit;
-            let mut pv = crate::tools_panel::SmartPreview::default();
+            let mut pv = crate::tools_panel::SmartPreview {
+                total: facts.len(),
+                analyzing: self.smart_analyzing_progress(),
+                ..Default::default()
+            };
             for (e, f) in facts.iter() {
                 match rule.evaluate(f, now) {
                     rustamp_core::smart::Verdict::Yes => {
                         pv.matches += 1;
-                        if pv.titles.len() < 15 {
-                            pv.titles.push(e.display_title());
+                        if pv.rows.len() < crate::tools_panel::PREVIEW_ROWS {
+                            pv.rows.push(crate::tools_panel::PreviewRow {
+                                path: e.location.as_path().map(Path::to_path_buf),
+                                title: match f.artist.as_deref().filter(|a| !a.is_empty()) {
+                                    Some(a) if !e.display_title().contains(a) => format!("{} — {a}", e.display_title()),
+                                    _ => e.display_title(),
+                                },
+                                bpm: f.bpm,
+                                key: f.key.clone(),
+                                year: f.year,
+                                duration_s: f.duration_s,
+                            });
                         }
                     }
-                    rustamp_core::smart::Verdict::NoData => pv.no_data += 1,
+                    rustamp_core::smart::Verdict::NoData => {
+                        // ¿Falta el análisis (se puede arreglar) o un dato de las etiquetas?
+                        let needs = rule.active_rules().any(|r| r.field.needs_analysis());
+                        if needs && (f.bpm.is_none() || f.key.is_none() || f.lufs.is_none()) {
+                            pv.no_data += 1;
+                        } else {
+                            pv.no_tag += 1;
+                        }
+                    }
                     rustamp_core::smart::Verdict::No => {}
                 }
             }
@@ -7481,10 +7554,27 @@ impl RustampApp {
         }
         self.tools_panel.smart_edit = rule.clone();
         self.tools_panel.set_smart_saved(saved);
+        // Mostrarla: pasar a esa playlist y abrir la ventana Playlist.
+        let idx = self.state.library.read().names().iter().position(|x| *x == rule.name);
+        if let Some(idx) = idx {
+            if idx != self.state.library.read().active_index() && self.state.switch_playlist(idx).is_ok() {
+                self.playlist_scroll = 0;
+                self.mark_playlist_dirty();
+            }
+        }
+        if let Some((window, ws)) = self.windows.iter_mut().find(|(_, ws)| ws.kind == WinKind::Playlist) {
+            if !ws.visible {
+                ws.visible = true;
+                window.set_visible(true);
+            }
+        }
         let verb = if existed { "rehecha" } else { "creada" };
         self.tools_panel.smart_saved_ok(
             index,
-            format!("Guardada. Playlist «{}» {verb} con {n} pista(s); se actualizará sola.", rule.name),
+            format!(
+                "Guardada. Playlist «{}» {verb} con {n} pista(s): ya está abierta en la ventana Playlist (también en su lista de playlists). Se actualiza sola.",
+                rule.name
+            ),
         );
         self.status_message = format!("Smart playlist \"{}\": {n} track(s)", rule.name);
         self.dirty_playlist = true;
@@ -7733,6 +7823,7 @@ impl RustampApp {
                 }
             }
             Some(PanelAction::SmartSave) => self.smart_save(),
+            Some(PanelAction::SmartAnalyze) => self.smart_analyze_missing(),
             Some(PanelAction::SmartDelete(i)) => self.smart_delete(i),
             _ => {}
         }
@@ -8460,4 +8551,22 @@ fn scrobble_view(st: &rustamp_tools::scrobble::Status) -> rustamp_skin::theme::S
         lf_button,
         hints,
     }
+}
+
+/// Géneros y artistas de la biblioteca, los más frecuentes primero.
+fn smart_suggestions(
+    facts: &[(rustamp_core::playlist::PlaylistEntry, rustamp_core::smart::Facts)],
+) -> (Vec<String>, Vec<String>) {
+    let rank = |get: &dyn Fn(&rustamp_core::smart::Facts) -> Option<String>| -> Vec<String> {
+        let mut count: std::collections::HashMap<String, (String, usize)> = std::collections::HashMap::new();
+        for (_, f) in facts {
+            if let Some(v) = get(f).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+                count.entry(v.to_lowercase()).or_insert_with(|| (v, 0)).1 += 1;
+            }
+        }
+        let mut v: Vec<(String, usize)> = count.into_values().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+        v.into_iter().map(|(s, _)| s).collect()
+    };
+    (rank(&|f| f.genre.clone()), rank(&|f| f.artist.clone()))
 }

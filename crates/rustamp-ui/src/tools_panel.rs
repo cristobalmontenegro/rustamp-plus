@@ -117,22 +117,59 @@ pub enum PanelAction {
     SmartEdit(usize),
     SmartDelete(usize),
     SmartMatchAll(bool),
-    SmartField(usize),
-    SmartOp(usize),
+    /// Abre/cierra la lista de opciones de una regla (campo, condición, tonalidad).
+    SmartMenu(usize, SmartMenu),
+    SmartSetField(usize, rustamp_core::smart::Field),
+    SmartSetOp(usize, rustamp_core::smart::Op),
+    /// Valor elegido de una lista (tonalidad, sugerencia de género/artista).
+    SmartSetValue(usize, bool, String),
+    /// Barra de una regla numérica: (regla, segundo valor, posición 0..=1000).
+    SmartSlide(usize, bool, u16),
     SmartRemove(usize),
     SmartAdd,
+    /// Analizar las pistas a las que les falta BPM/tono/volumen.
+    SmartAnalyze,
     /// Guardar la regla y crear/rehacer su playlist (lo hace la app).
     SmartSave,
+}
+
+/// Qué lista de opciones está abierta bajo una regla.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmartMenu {
+    Field,
+    Op,
+    Key,
+}
+
+/// Una pista de la vista previa.
+#[derive(Debug, Clone, Default)]
+pub struct PreviewRow {
+    pub path: Option<PathBuf>,
+    pub title: String,
+    pub bpm: Option<f64>,
+    pub key: Option<String>,
+    pub year: Option<i32>,
+    pub duration_s: Option<f64>,
 }
 
 /// Vista previa de la regla en edición (la calcula la app).
 #[derive(Debug, Clone, Default)]
 pub struct SmartPreview {
     pub matches: usize,
+    /// Pistas revisadas (toda la biblioteca).
+    pub total: usize,
+    /// Sin analizar (falta BPM, tono o volumen): se arregla con "Analizar ahora".
     pub no_data: usize,
-    pub titles: Vec<String>,
+    /// Les falta un dato de las etiquetas (año, género, artista).
+    pub no_tag: usize,
+    pub rows: Vec<PreviewRow>,
     pub loading: bool,
+    /// (hechas, total) mientras corre "Analizar ahora".
+    pub analyzing: Option<(usize, usize)>,
 }
+
+/// Filas de la vista previa que se pintan (el resto queda en "… y N más").
+pub const PREVIEW_ROWS: usize = 200;
 
 enum Msg {
     Planned(Result<Plan, String>),
@@ -184,6 +221,12 @@ pub struct ToolsPanel {
     /// La regla cambió: la app debe recalcular la vista previa.
     pub smart_changed: bool,
     pub smart_notice: Option<String>,
+    pub smart_menu: Option<(usize, SmartMenu)>,
+    /// Géneros y artistas de la biblioteca (más frecuentes primero), para sugerir.
+    pub smart_genres: Vec<String>,
+    pub smart_artists: Vec<String>,
+    /// Barra que se está arrastrando: (zona, regla, segundo valor).
+    smart_slide: Option<(Rect, usize, bool)>,
 }
 
 impl ToolsPanel {
@@ -229,6 +272,10 @@ impl ToolsPanel {
             smart_preview: SmartPreview::default(),
             smart_changed: true,
             smart_notice: None,
+            smart_menu: None,
+            smart_genres: Vec::new(),
+            smart_artists: Vec::new(),
+            smart_slide: None,
         }
     }
 
@@ -463,12 +510,14 @@ impl ToolsPanel {
                 self.smart_editing = None;
                 self.smart_notice = None;
                 self.smart_changed = true;
+                self.smart_menu = None;
             }
             PanelAction::SmartEdit(i) => {
                 if let Some(sp) = self.smart_saved.get(i) {
                     self.smart_edit = sp.clone();
                     self.smart_editing = Some(i);
                     self.smart_notice = None;
+                    self.smart_menu = None;
                     self.smart_changed = true;
                 }
             }
@@ -477,26 +526,56 @@ impl ToolsPanel {
                 self.smart_edit.match_all = all;
                 self.smart_changed = true;
             }
-            PanelAction::SmartField(i) => {
+            PanelAction::SmartMenu(i, m) => {
+                self.smart_menu = if self.smart_menu == Some((i, m)) { None } else { Some((i, m)) };
+            }
+            PanelAction::SmartSetField(i, f) => {
                 if let Some(r) = self.smart_edit.rules.get_mut(i) {
-                    r.cycle_field(false);
-                    r.value.clear();
-                    r.value2.clear();
+                    r.set_field(f);
                     self.smart_changed = true;
+                }
+                self.smart_menu = None;
+                // Texto libre: directo a escribir.
+                if matches!(f, rustamp_core::smart::Field::Genre | rustamp_core::smart::Field::Artist) {
+                    self.focus = Some(Focus::SmartValue(i, false));
                 }
             }
-            PanelAction::SmartOp(i) => {
+            PanelAction::SmartSetOp(i, op) => {
                 if let Some(r) = self.smart_edit.rules.get_mut(i) {
-                    r.cycle_op(false);
+                    r.set_op(op);
                     self.smart_changed = true;
                 }
+                self.smart_menu = None;
+            }
+            PanelAction::SmartSetValue(i, second, v) => {
+                if let Some(r) = self.smart_edit.rules.get_mut(i) {
+                    if second {
+                        r.value2 = v;
+                    } else {
+                        r.value = v;
+                    }
+                    self.smart_changed = true;
+                }
+                self.smart_menu = None;
+                self.focus = None;
+            }
+            PanelAction::SmartSlide(i, second, frac) => {
+                self.smart_slide = self
+                    .hits
+                    .iter()
+                    .find(|(_, a)| matches!(a, PanelAction::SmartSlide(j, s2, _) if *j == i && *s2 == second))
+                    .map(|(r, _)| (*r, i, second));
+                self.focus = None;
+                self.set_slide(i, second, frac);
             }
             PanelAction::SmartRemove(i) => {
                 if i < self.smart_edit.rules.len() {
                     self.smart_edit.rules.remove(i);
                     self.smart_changed = true;
                 }
+                self.smart_menu = None;
             }
+            PanelAction::SmartAnalyze => return Some(action),
             PanelAction::SmartAdd => {
                 if self.smart_edit.rules.len() < 12 {
                     let next = rustamp_core::smart::Field::ALL
@@ -506,6 +585,8 @@ impl ToolsPanel {
                         .unwrap_or(rustamp_core::smart::Field::Genre);
                     self.smart_edit.rules.push(rustamp_core::smart::Rule::new(next));
                     self.smart_changed = true;
+                    // Elegir el campo es lo primero: se abre la lista.
+                    self.smart_menu = Some((self.smart_edit.rules.len() - 1, SmartMenu::Field));
                 }
             }
             PanelAction::Select(sel) => {
@@ -683,7 +764,34 @@ impl ToolsPanel {
             .iter()
             .rev()
             .find(|((rx, ry, rw, rh), _)| x >= *rx && x < rx + rw && y >= *ry && y < ry + rh)
-            .map(|(_, a)| a.clone())
+            .map(|((rx, _, rw, _), a)| match a {
+                PanelAction::SmartSlide(i, second, _) => PanelAction::SmartSlide(*i, *second, slide_frac(x, *rx, *rw)),
+                a => a.clone(),
+            })
+    }
+
+    /// Arrastre de una barra de regla. `true` si había una en curso.
+    pub fn drag_to(&mut self, x: i32) -> bool {
+        let Some(((rx, _, rw, _), i, second)) = self.smart_slide else { return false };
+        self.set_slide(i, second, slide_frac(x.max(0) as u32, rx, rw));
+        true
+    }
+
+    pub fn end_drag(&mut self) {
+        self.smart_slide = None;
+    }
+
+    fn set_slide(&mut self, i: usize, second: bool, frac: u16) {
+        let Some(r) = self.smart_edit.rules.get_mut(i) else { return };
+        let Some((min, max, step)) = r.field.range() else { return };
+        let v = min + (max - min) * frac as f64 / 1000.0;
+        let v = ((v / step).round() * step).clamp(min, max);
+        let text = rustamp_core::smart::fmt_num(v, step);
+        let slot = if second { &mut r.value2 } else { &mut r.value };
+        if *slot != text {
+            *slot = text;
+            self.smart_changed = true;
+        }
     }
 
     // ── Pintado ──────────────────────────────────────────────────────────
@@ -1013,6 +1121,16 @@ impl ToolsPanel {
             p.caption(c, 0, y, &t, st.muted);
             y += p.line() - sp(4);
         }
+        y += sp(4);
+        for t in wrap(
+            p.face,
+            "Cómo funciona: 1) elige el campo, 2) la condición, 3) el valor (escribe el número o arrastra la barra). Abajo ves en vivo qué pistas entran. 4) Guardar crea la playlist y se actualiza sola.",
+            p.cap_px(),
+            w,
+        ) {
+            p.caption(c, 0, y, &t, st.text);
+            y += p.line() - sp(4);
+        }
         y += sp(8);
 
         // Guardadas.
@@ -1072,73 +1190,235 @@ impl ToolsPanel {
         }
         y += ih + sp(10);
 
-        // Reglas: [campo ▸] [operador ▸] [valor] [valor 2] [✕]
-        let field_w = sp(130);
-        let op_w = sp(170);
+        // Reglas: [campo ▾] [condición ▾] [valor: casilla + barra, lista o texto] [✕]
+        let field_w = sp(160);
+        let op_w = sp(210);
         let del_w = sp(26);
+        let chips = |c: &mut RgbaImage,
+                     hits: &mut Vec<(Rect, PanelAction)>,
+                     y: u32,
+                     x0: u32,
+                     items: Vec<(String, bool, PanelAction)>|
+         -> u32 {
+            // Opciones en fila; si no caben, siguen abajo.
+            let ch = sp(22);
+            let mut x = x0;
+            let mut y = y;
+            for (label, on, action) in items {
+                let bw = p.text_w(&label) + sp(16);
+                if x + bw > w && x > x0 {
+                    x = x0;
+                    y += ch + sp(4);
+                }
+                p.segment(c, x, y, bw, ch, &label, on);
+                hits.push(((x, y, bw, ch), action));
+                x += bw + sp(4);
+            }
+            y + ch + sp(8)
+        };
         for (i, r) in edit.rules.iter().enumerate() {
             let mut x = 0;
-            p.button(c, x, y, field_w, ih, &format!("{} ▸", r.field.label()), false);
-            hits.push(((x, y, field_w, ih), PanelAction::SmartField(i)));
+            let menu = self.smart_menu.filter(|(mi, _)| *mi == i).map(|(_, m)| m);
+            p.segment(c, x, y, field_w, ih, &format!("{} ▾", r.field.label()), menu == Some(SmartMenu::Field));
+            hits.push(((x, y, field_w, ih), PanelAction::SmartMenu(i, SmartMenu::Field)));
             x += field_w + sp(4);
-            p.button(c, x, y, op_w, ih, &format!("{} ▸", r.op.label()), false);
-            hits.push(((x, y, op_w, ih), PanelAction::SmartOp(i)));
-            x += op_w + sp(4);
-            let avail = w.saturating_sub(x + del_w + sp(6));
-            match r.op.values() {
-                0 => {}
-                1 => {
-                    input(c, x, y, avail, &r.value, r.field.hint(), self.focus == Some(Focus::SmartValue(i, false)));
-                    hits.push(((x, y, avail, ih), PanelAction::Focus(Focus::SmartValue(i, false))));
-                }
-                _ => {
-                    let and_w = p.text_w("y") + sp(12);
-                    let half = avail.saturating_sub(and_w) / 2;
-                    input(c, x, y, half, &r.value, r.field.hint(), self.focus == Some(Focus::SmartValue(i, false)));
-                    hits.push(((x, y, half, ih), PanelAction::Focus(Focus::SmartValue(i, false))));
-                    p.caption(c, x + half + sp(6), y + sp(4), "y", st.muted);
-                    let x2 = x + half + and_w;
-                    input(c, x2, y, half, &r.value2, "", self.focus == Some(Focus::SmartValue(i, true)));
-                    hits.push(((x2, y, half, ih), PanelAction::Focus(Focus::SmartValue(i, true))));
-                }
-            }
+            p.segment(c, x, y, op_w, ih, &format!("{} ▾", r.op.label()), menu == Some(SmartMenu::Op));
+            hits.push(((x, y, op_w, ih), PanelAction::SmartMenu(i, SmartMenu::Op)));
             let dx = w - del_w;
             p.button(c, dx, y, del_w, ih, "✕", false);
             hits.push(((dx, y, del_w, ih), PanelAction::SmartRemove(i)));
+            // El valor va en su propia línea, con todo el ancho para la barra.
             y += ih + sp(6);
-            if r.op == Op::MixesWith {
-                p.caption(c, field_w + sp(4), y, "Camelot: la misma, ±1 número o el mismo número con la otra letra.", st.muted);
-                y += p.line();
+            // Lista de opciones abierta bajo la regla.
+            match menu {
+                Some(SmartMenu::Field) => {
+                    let items = rustamp_core::smart::Field::ALL
+                        .iter()
+                        .map(|f| (f.label().to_string(), *f == r.field, PanelAction::SmartSetField(i, *f)))
+                        .collect();
+                    y = chips(c, hits, y, sp(10), items);
+                }
+                Some(SmartMenu::Op) => {
+                    let items = r
+                        .field
+                        .ops()
+                        .iter()
+                        .map(|o| (o.label().to_string(), *o == r.op, PanelAction::SmartSetOp(i, *o)))
+                        .collect();
+                    y = chips(c, hits, y, field_w + sp(4), items);
+                }
+                _ => {}
+            }
+            x = sp(16);
+            let avail = w.saturating_sub(x + sp(6));
+            let focus_a = self.focus == Some(Focus::SmartValue(i, false));
+            let focus_b = self.focus == Some(Focus::SmartValue(i, true));
+            if r.op.values() == 0 {
+                p.caption(c, x + sp(4), y + sp(4), "(no necesita valor)", st.muted);
+            } else if r.field == rustamp_core::smart::Field::Key {
+                let kw = sp(90);
+                let label = if r.value.trim().is_empty() { "Elegir ▾".to_string() } else { format!("{} ▾", r.value.trim()) };
+                p.segment(c, x, y, kw, ih, &label, menu == Some(SmartMenu::Key));
+                hits.push(((x, y, kw, ih), PanelAction::SmartMenu(i, SmartMenu::Key)));
+                if r.op == Op::MixesWith {
+                    p.caption(c, x + kw + sp(8), y + sp(4), "y las que mezclan con ella (rueda Camelot)", st.muted);
+                }
+            } else if let Some((min, max, step)) = r.field.range() {
+                // Casilla (se puede escribir) + barra (clic o arrastrar).
+                let box_w = sp(62);
+                let slider = |c: &mut RgbaImage, hits: &mut Vec<(Rect, PanelAction)>, x: u32, sw: u32, val: &str, second: bool| {
+                    let v = val.trim().replace(',', ".").parse::<f64>().ok();
+                    let pad = (sw / 30).max(4);
+                    let inner = sw.saturating_sub(pad * 2).max(1);
+                    let ty = y + ih / 2 - sp(2);
+                    ModalStyle::fill(c, x + pad, ty, inner, sp(4).max(2), st.divider);
+                    if let Some(v) = v {
+                        let f = ((v.clamp(min, max) - min) / (max - min)).clamp(0.0, 1.0);
+                        let fx = (inner as f64 * f) as u32;
+                        ModalStyle::fill(c, x + pad, ty, fx, sp(4).max(2), st.accent);
+                        let kw = sp(8).max(4);
+                        ModalStyle::fill(c, (x + pad + fx).saturating_sub(kw / 2), y + sp(4), kw, ih - sp(8), st.accent);
+                    }
+                    hits.push(((x, y, sw, ih), PanelAction::SmartSlide(i, second, 0)));
+                };
+                let _ = step;
+                if r.op.values() == 1 {
+                    input(c, x, y, box_w, &r.value, r.field.hint(), focus_a);
+                    hits.push(((x, y, box_w, ih), PanelAction::Focus(Focus::SmartValue(i, false))));
+                    slider(c, hits, x + box_w + sp(6), avail.saturating_sub(box_w + sp(6)), &r.value, false);
+                } else {
+                    let and_w = p.text_w("y") + sp(12);
+                    let half = avail.saturating_sub(and_w) / 2;
+                    let sw = half.saturating_sub(box_w + sp(6));
+                    input(c, x, y, box_w, &r.value, r.field.hint(), focus_a);
+                    hits.push(((x, y, box_w, ih), PanelAction::Focus(Focus::SmartValue(i, false))));
+                    slider(c, hits, x + box_w + sp(6), sw, &r.value, false);
+                    p.caption(c, x + half + sp(4), y + sp(4), "y", st.muted);
+                    let x2 = x + half + and_w;
+                    input(c, x2, y, box_w, &r.value2, "", focus_b);
+                    hits.push(((x2, y, box_w, ih), PanelAction::Focus(Focus::SmartValue(i, true))));
+                    slider(c, hits, x2 + box_w + sp(6), sw, &r.value2, true);
+                }
+            } else {
+                input(c, x, y, avail, &r.value, r.field.hint(), focus_a);
+                hits.push(((x, y, avail, ih), PanelAction::Focus(Focus::SmartValue(i, false))));
+            }
+            y += ih + sp(10);
+            match menu {
+                Some(SmartMenu::Key) => {
+                    let cur = r.value.trim().to_uppercase();
+                    for half in rustamp_core::smart::CAMELOT_KEYS.chunks(12) {
+                        let items = half
+                            .iter()
+                            .map(|k| (k.to_string(), cur == *k, PanelAction::SmartSetValue(i, false, k.to_string())))
+                            .collect();
+                        y = chips(c, hits, y, sp(16), items) - sp(4);
+                    }
+                    p.caption(c, sp(16), y, "A = menor, B = mayor (rueda Camelot, la de Track Info).", st.muted);
+                    y += p.line();
+                }
+                _ => {}
+            }
+            // Sugerencias de la biblioteca mientras se escribe género o artista.
+            if focus_a && matches!(r.field, rustamp_core::smart::Field::Genre | rustamp_core::smart::Field::Artist) {
+                let pool = if r.field == rustamp_core::smart::Field::Genre { &self.smart_genres } else { &self.smart_artists };
+                let typed = r.value.trim().to_lowercase();
+                let items: Vec<(String, bool, PanelAction)> = pool
+                    .iter()
+                    .filter(|v| typed.is_empty() || v.to_lowercase().contains(&typed))
+                    .take(12)
+                    .map(|v| (v.clone(), false, PanelAction::SmartSetValue(i, false, v.clone())))
+                    .collect();
+                if items.is_empty() {
+                    p.caption(c, sp(16), y, "Ninguno en tu biblioteca contiene eso.", st.muted);
+                    y += p.line();
+                } else {
+                    p.caption(c, sp(16), y, "En tu biblioteca:", st.muted);
+                    y += p.line();
+                    y = chips(c, hits, y, sp(16), items);
+                }
             }
         }
         let add_w = p.text_w("+ Añadir regla") + sp(20);
         p.button(c, 0, y, add_w, ih, "+ Añadir regla", false);
         hits.push(((0, y, add_w, ih), PanelAction::SmartAdd));
-        p.caption(c, add_w + sp(10), y + sp(4), "Clic en un campo o en el operador para cambiarlo.", st.muted);
-        y += ih + sp(12);
+        y += ih + sp(14);
 
-        // Vista previa en vivo.
+        // Vista previa en vivo: cuántas entran y cuáles.
+        style_divider(c, st, y, w, p);
+        y += sp(10);
         let pv = &self.smart_preview;
-        let head = if pv.loading {
-            "Calculando…".to_string()
-        } else if edit.active_rules().next().is_none() {
-            "Escribe al menos un valor para ver qué pistas entran.".to_string()
+        if pv.loading {
+            p.body(c, 0, y, "Leyendo tu biblioteca…", st.accent);
+            y += line;
         } else {
-            let mut t = format!("Coinciden {} pista(s)", pv.matches);
-            if pv.no_data > 0 {
-                t.push_str(&format!(" · {} sin analizar quedan fuera (Analyze en la playlist)", pv.no_data));
+            p.body(c, 0, y, &format!("Coinciden {} de {} pistas", pv.matches, pv.total), st.accent);
+            y += line;
+            for (n, r) in edit.rules.iter().enumerate() {
+                if r.incomplete() {
+                    p.caption(c, 0, y, &format!("La regla {} ({}) no tiene valor todavía: por ahora no filtra nada.", n + 1, r.field.label()), st.muted);
+                    y += p.line() - sp(2);
+                }
             }
-            t
-        };
-        p.caption(c, 0, y, &fit(p.face, &head, p.cap_px(), w), st.accent);
-        y += p.line();
-        for t in pv.titles.iter().take(15) {
-            p.caption(c, sp(10), y, &fit(p.face, t, p.cap_px(), w - sp(10)), st.text);
-            y += p.line() - sp(4);
-        }
-        if pv.matches > 15 {
-            p.caption(c, sp(10), y, &format!("… y {} más", pv.matches - 15), st.muted);
-            y += p.line();
+            if let Some((done, total)) = pv.analyzing {
+                p.caption(c, 0, y + sp(4), &format!("Analizando… {done} de {total} (la lista se actualiza al terminar)"), st.text);
+                y += ih + sp(4);
+            } else if pv.no_data > 0 {
+                let label = format!("Analizar ahora ({})", pv.no_data);
+                let bw = p.text_w(&label) + sp(20);
+                let tw = w.saturating_sub(bw + sp(10));
+                p.caption(c, 0, y + sp(4), &fit(p.face, &format!("{} pista(s) sin analizar no se pueden comprobar (falta BPM, tono o volumen).", pv.no_data), p.cap_px(), tw), st.muted);
+                p.button(c, w - bw, y, bw, ih, &label, false);
+                hits.push(((w - bw, y, bw, ih), PanelAction::SmartAnalyze));
+                y += ih + sp(6);
+            }
+            if pv.no_tag > 0 {
+                p.caption(c, 0, y, &format!("{} pista(s) no tienen ese dato en sus etiquetas (p. ej. sin año o sin género) y quedan fuera.", pv.no_tag), st.muted);
+                y += p.line();
+            }
+            if !pv.rows.is_empty() {
+                y += sp(4);
+                // Columnas: título | BPM | Tono | Año | Duración.
+                let cols = [("BPM", sp(48)), ("Tono", sp(48)), ("Año", sp(48)), ("Dur.", sp(52))];
+                let cols_w: u32 = cols.iter().map(|(_, cw)| *cw).sum();
+                let title_w = w.saturating_sub(cols_w + sp(16));
+                let mut cx = title_w + sp(8);
+                p.caption(c, sp(6), y, "Pista (clic: escuchar)", st.muted);
+                for (h, cw) in cols {
+                    p.caption(c, cx, y, h, st.muted);
+                    cx += cw;
+                }
+                y += p.line();
+                let row_h = p.line() + sp(2);
+                for (n, row) in pv.rows.iter().enumerate() {
+                    if n % 2 == 1 {
+                        ModalStyle::fill(c, 0, y - sp(2), w, row_h, st.panel_raised);
+                    }
+                    p.caption(c, sp(6), y, &fit(p.face, &row.title, p.cap_px(), title_w), st.text);
+                    let vals = [
+                        row.bpm.map(|b| format!("{b:.0}")),
+                        row.key.clone(),
+                        row.year.map(|y| y.to_string()),
+                        row.duration_s.map(|d| format!("{}:{:02}", d as u64 / 60, d as u64 % 60)),
+                    ];
+                    let mut cx = title_w + sp(8);
+                    for ((_, cw), v) in cols.iter().zip(vals) {
+                        p.caption(c, cx, y, v.as_deref().unwrap_or("—"), if v.is_some() { st.text } else { st.muted });
+                        cx += cw;
+                    }
+                    if let Some(path) = &row.path {
+                        hits.push(((0, y - sp(2), w, row_h), PanelAction::Play(path.clone())));
+                    }
+                    y += row_h;
+                }
+                if pv.matches > pv.rows.len() {
+                    p.caption(c, sp(6), y, &format!("… y {} más (todas entran en la playlist al guardar)", pv.matches - pv.rows.len()), st.muted);
+                    y += p.line();
+                }
+            } else if pv.matches == 0 && pv.total > 0 {
+                p.caption(c, 0, y, "Ninguna pista cumple las reglas. Prueba con un rango más amplio.", st.muted);
+                y += p.line();
+            }
         }
         if let Some(n) = &self.smart_notice {
             y += sp(6);
@@ -1537,6 +1817,14 @@ impl ToolsPanel {
 }
 
 /// Atajos de pintado con el estilo del tema.
+/// Posición 0..=1000 de `x` dentro de una barra (con un margen para el botón).
+fn slide_frac(x: u32, rx: u32, rw: u32) -> u16 {
+    let pad = (rw / 30).max(4);
+    let inner = rw.saturating_sub(pad * 2).max(1);
+    let rel = x.saturating_sub(rx + pad).min(inner);
+    (rel as u64 * 1000 / inner as u64) as u16
+}
+
 struct Painter<'a> {
     style: &'a ModalStyle,
     s: u32,
@@ -1701,6 +1989,112 @@ mod tests {
         p.handle(PanelAction::Focus(Focus::Field(TagField::Genre)));
         p.key(KeyIn::Text("Rock"));
         assert_eq!(p.options.tag_edit.target(TagField::Genre), Some(Some("Rock".into())), "escribir anula Vaciar");
+    }
+
+    fn smart_panel() -> (tempfile::TempDir, ToolsPanel) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = ToolsPanel::new(dir.path().to_path_buf());
+        p.persist = false;
+        p.handle(PanelAction::Select(Sel::Smart));
+        (dir, p)
+    }
+
+    fn paint(p: &mut ToolsPanel) {
+        let style = ModalStyle::dark_studio(ui_font::UiTypeface::Clean);
+        let mut img = RgbaImage::new(1110, 2400);
+        p.paint(&mut img, &style, 100, 34);
+    }
+
+    /// Centro de la zona de la primera acción que cumple `f`.
+    fn spot(p: &ToolsPanel, f: impl Fn(&PanelAction) -> bool) -> (i32, i32, u32) {
+        let ((x, y, w, h), _) = p.hits.iter().find(|(_, a)| f(a)).expect("acción en pantalla");
+        ((x + w / 2) as i32, (y + h / 2) as i32, *w)
+    }
+
+    fn bpm(v: f64) -> rustamp_core::smart::Facts {
+        rustamp_core::smart::Facts { bpm: Some(v), ..Default::default() }
+    }
+
+    #[test]
+    fn smart_rule_starts_with_a_value_and_filters() {
+        use rustamp_core::smart::Verdict;
+        let (_d, p) = smart_panel();
+        let r = &p.smart_edit.rules[0];
+        assert!(!r.incomplete(), "la regla nueva ya trae un rango de ejemplo");
+        assert_eq!(p.smart_edit.evaluate(&bpm(115.0), 0), Verdict::Yes);
+        assert_eq!(p.smart_edit.evaluate(&bpm(150.0), 0), Verdict::No);
+        assert_eq!(p.smart_edit.evaluate(&Default::default(), 0), Verdict::NoData);
+    }
+
+    /// El fallo de 0.5.1: lo escrito en la casilla tiene que llegar a la regla.
+    #[test]
+    fn smart_typed_value_reaches_rule_through_the_ui() {
+        use rustamp_core::smart::{Op, Verdict};
+        let (_d, mut p) = smart_panel();
+        paint(&mut p);
+        // Condición → "al menos" desde la lista que se abre.
+        let (x, y, _) = spot(&p, |a| matches!(a, PanelAction::SmartMenu(0, SmartMenu::Op)));
+        let a = p.hit(x, y).unwrap();
+        p.handle(a);
+        paint(&mut p);
+        let (x, y, _) = spot(&p, |a| matches!(a, PanelAction::SmartSetOp(0, Op::AtLeast)));
+        let a = p.hit(x, y).unwrap();
+        p.handle(a);
+        assert_eq!(p.smart_edit.rules[0].op, Op::AtLeast);
+        // Clic en la casilla, borrar y escribir 120.
+        paint(&mut p);
+        let (x, y, _) = spot(&p, |a| matches!(a, PanelAction::Focus(Focus::SmartValue(0, false))));
+        let a = p.hit(x, y).unwrap();
+        p.handle(a);
+        assert_eq!(p.focus, Some(Focus::SmartValue(0, false)));
+        for _ in 0..5 {
+            p.key(KeyIn::Backspace);
+        }
+        p.smart_changed = false;
+        assert!(p.key(KeyIn::Text("120")));
+        assert!(p.smart_changed, "la app recalcula la vista previa");
+        assert_eq!(p.smart_edit.rules[0].value, "120");
+        assert_eq!(p.smart_edit.evaluate(&bpm(128.0), 0), Verdict::Yes);
+        assert_eq!(p.smart_edit.evaluate(&bpm(100.0), 0), Verdict::No);
+    }
+
+    #[test]
+    fn smart_slider_sets_value_and_drags() {
+        let (_d, mut p) = smart_panel();
+        paint(&mut p);
+        let (x, y, w) = spot(&p, |a| matches!(a, PanelAction::SmartSlide(0, false, _)));
+        // Extremo derecho = máximo (200 BPM).
+        let right = x + w as i32 / 2 - 1;
+        let a = p.hit(right, y).unwrap();
+        p.handle(a);
+        assert_eq!(p.smart_edit.rules[0].value, "200");
+        // Arrastrar al extremo izquierdo = mínimo (60).
+        assert!(p.drag_to(x - w as i32 / 2));
+        assert_eq!(p.smart_edit.rules[0].value, "60");
+        p.end_drag();
+        assert!(!p.drag_to(x));
+    }
+
+    #[test]
+    fn smart_key_and_field_pickers() {
+        use rustamp_core::smart::{Field, Op};
+        let (_d, mut p) = smart_panel();
+        p.handle(PanelAction::SmartMenu(0, SmartMenu::Field));
+        paint(&mut p);
+        let (x, y, _) = spot(&p, |a| matches!(a, PanelAction::SmartSetField(0, Field::Key)));
+        let a = p.hit(x, y).unwrap();
+        p.handle(a);
+        assert_eq!(p.smart_edit.rules[0].field, Field::Key);
+        assert_eq!(p.smart_edit.rules[0].op, Op::MixesWith);
+        assert_eq!(p.smart_menu, None);
+        p.handle(PanelAction::SmartMenu(0, SmartMenu::Key));
+        paint(&mut p);
+        let (x, y, _) = spot(&p, |a| matches!(a, PanelAction::SmartSetValue(0, false, k) if k == "8B"));
+        let a = p.hit(x, y).unwrap();
+        p.handle(a);
+        assert_eq!(p.smart_edit.rules[0].value, "8B");
+        let f = rustamp_core::smart::Facts { key: Some("9B".into()), ..Default::default() };
+        assert_eq!(p.smart_edit.evaluate(&f, 0), rustamp_core::smart::Verdict::Yes);
     }
 }
 
