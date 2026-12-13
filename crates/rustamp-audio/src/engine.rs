@@ -283,6 +283,27 @@ impl PlaybackContext {
         self.tail_gapless = true;
     }
 
+    /// La mezcla empezó pero no hay pista siguiente: la saliente vuelve a
+    /// ser la principal y sigue sonando hasta su final (sin corte).
+    fn restore_tail(&mut self) -> bool {
+        if self.decoder.is_some() {
+            return false;
+        }
+        let Some(tail) = self.tail.take() else { return false };
+        let tail = *tail;
+        self.decoder = tail.decoder;
+        self.pcm_buffer = tail.pcm_buffer;
+        self.converter = tail.converter;
+        self.read_offset = tail.read_offset;
+        self.eof = tail.eof;
+        self.sample_rate = tail.sample_rate;
+        self.channels = tail.channels;
+        self.position_samples = tail.position_samples;
+        self.fade_in = None;
+        self.tail_gapless = false;
+        self.is_loaded()
+    }
+
     /// Corta la mezcla en curso (stop, seek, cambio manual de pista…).
     fn cancel_crossfade(&mut self) {
         self.tail = None;
@@ -881,7 +902,9 @@ fn handle_command(
         PlayerCommand::Play => {
             let (need_load, reverse) = {
                 let c = ctx.lock();
-                (!c.is_loaded(), c.reverse_requested)
+                // Sesión restaurada todavía abriéndose (CueTrack): no reabrir
+                // desde 0; al terminar de abrir sigue en su posición y suena.
+                (!c.is_loaded() && c.cue.is_none(), c.reverse_requested)
             };
             if need_load {
                 if let Some(idx) = state.playlist.read().current_index() {
@@ -1193,14 +1216,13 @@ const GAPLESS_LEAD_MS: u64 = 1500;
 
 fn has_next_track(state: &Arc<PlayerStateMachine>) -> bool {
     let repeat = *state.repeat.read();
-    if repeat != RepeatMode::Off {
+    if repeat == RepeatMode::One {
         return true;
     }
-    let pl = state.playlist.read();
-    if pl.shuffle() {
-        return pl.len() > 1;
-    }
-    pl.current_index().is_some_and(|i| i + 1 < pl.len())
+    // Lo mismo que hará `advance_track`: antes, con aleatorio se suponía que
+    // siempre había siguiente; al final del orden aleatorio la mezcla empezaba,
+    // no había pista nueva y se paraba todo 30 s antes del final.
+    state.playlist.read().has_next(repeat == RepeatMode::All)
 }
 
 fn advance_track(
@@ -1234,6 +1256,10 @@ fn advance_track(
             playing.store(true, Ordering::Release);
         }
     } else {
+        if ctx.lock().restore_tail() {
+            // Seguro: si una mezcla empezó sin siguiente, no cortar la pista.
+            return;
+        }
         playing.store(false, Ordering::Release);
         *state.playback_state.write() = PlaybackState::Stopped;
         let _ = event_tx.send(PlaybackEvent::StateChanged(PlaybackState::Stopped));
@@ -1302,6 +1328,47 @@ mod tests {
         assert!((block[0] - 1.0).abs() < 1e-6);
         assert!((block[99] - 0.5).abs() < 1e-6, "B debe entrar entera, sin fundido: {:?}", &block[55..70]);
         assert!(ctx.tail.is_none());
+    }
+
+    /// Regresión (0.5.2): aleatorio sin repetir, pista actual al final del
+    /// orden aleatorio, Mix + BPM sync + pitch: la mezcla no debe empezar.
+    #[test]
+    fn no_crossfade_without_next_track_in_shuffle() {
+        let state = Arc::new(PlayerStateMachine::new());
+        {
+            let mut pl = state.playlist.write();
+            pl.add_paths(["/a.mp3", "/b.mp3", "/c.mp3"].iter().map(std::path::PathBuf::from));
+            pl.set_shuffle(true);
+            pl.set_current(0);
+        }
+        // Ir hasta la última del orden aleatorio.
+        loop {
+            let mut probe = state.playlist.read().clone();
+            match probe.next_index(false) {
+                Some(i) => {
+                    state.playlist.write().set_current(i);
+                }
+                None => break,
+            }
+        }
+        assert!(!has_next_track(&state), "al final del orden aleatorio no hay siguiente");
+        *state.repeat.write() = RepeatMode::All;
+        assert!(has_next_track(&state));
+    }
+
+    /// Si aun así la mezcla empezó sin pista siguiente, la saliente sigue.
+    #[test]
+    fn crossfade_without_next_restores_the_playing_track() {
+        let mut ctx = constant_ctx(0.5, 48_000);
+        ctx.converter.set_rate(0.83);
+        ctx.converter.set_pitch_lock(true);
+        let before = ctx.position_samples;
+        ctx.begin_crossfade(30_000);
+        assert!(ctx.decoder.is_none() && ctx.tail.is_some());
+        assert!(ctx.restore_tail());
+        assert!(ctx.tail.is_none() && ctx.fade_in.is_none());
+        assert_eq!(ctx.position_samples, before);
+        assert!((ctx.converter.rate() - 0.83).abs() < 1e-9 && ctx.converter.pitch_lock());
     }
 
     #[test]

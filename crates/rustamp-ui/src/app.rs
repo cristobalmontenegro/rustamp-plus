@@ -930,6 +930,8 @@ impl RustampApp {
             match found {
                 Some(index) => {
                     pl.set_current(index);
+                    // Aleatorio: seguir con todas las demás desde aquí.
+                    pl.shuffle_from(index);
                     pl.entries().get(index).map(|e| e.location.clone())
                 }
                 None => None,

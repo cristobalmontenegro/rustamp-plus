@@ -434,6 +434,27 @@ impl Playlist {
         }
     }
 
+    /// ¿Hay pista siguiente? (sin moverse). Con aleatorio y sin repetir, la
+    /// lista se acaba al llegar al final del orden aleatorio.
+    pub fn has_next(&self, repeat_all: bool) -> bool {
+        let Some(current) = self.current else { return false };
+        self.logical_next_index(current).is_some() || (repeat_all && !self.entries.is_empty())
+    }
+
+    /// El usuario eligió esta pista con aleatorio activo: el orden aleatorio
+    /// empieza en ella y sigue con todas las demás (nuevo orden), así
+    /// "sin repetir" suena la lista entera desde aquí.
+    pub fn shuffle_from(&mut self, index: TrackId) {
+        if !self.shuffle || index >= self.entries.len() {
+            return;
+        }
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        self.shuffled_order = shuffled_order_from(self.entries.len(), index, seed);
+    }
+
     pub fn next_index(&mut self, repeat_all: bool) -> Option<TrackId> {
         let current = self.current?;
         if let Some(next) = self.logical_next_index(current) {
@@ -864,6 +885,63 @@ mod tests {
         pl.remove_selected();
         assert_eq!(pl.len(), 1);
         assert_eq!(pl.entries()[0].title, "a");
+    }
+}
+
+/// Orden aleatorio que empieza en `first` y sigue con el resto barajado.
+fn shuffled_order_from(len: usize, first: TrackId, seed: u64) -> Vec<TrackId> {
+    let mut rest: Vec<TrackId> = (0..len).filter(|&i| i != first).collect();
+    let mut state = seed | 1;
+    for i in (1..rest.len()).rev() {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let j = ((state >> 33) as usize) % (i + 1);
+        rest.swap(i, j);
+    }
+    let mut order = Vec::with_capacity(len);
+    order.push(first);
+    order.extend(rest);
+    order
+}
+
+#[cfg(test)]
+mod shuffle_tests {
+    use super::*;
+
+    fn five() -> Playlist {
+        let mut pl = Playlist::new();
+        pl.add_paths(["/a.mp3", "/b.mp3", "/c.mp3", "/d.mp3", "/e.mp3"].iter().map(PathBuf::from));
+        pl
+    }
+
+    /// El fallo de 0.5.2: con aleatorio, sin repetir y la pista actual al final
+    /// del orden aleatorio, no hay siguiente (la mezcla no debe empezar).
+    #[test]
+    fn has_next_matches_next_index_in_shuffle() {
+        let mut pl = five();
+        pl.set_shuffle(true);
+        for i in 0..5 {
+            pl.set_current(i);
+            let mut probe = pl.clone();
+            assert_eq!(pl.has_next(false), probe.next_index(false).is_some(), "pista {i}");
+            assert!(pl.has_next(true));
+        }
+        let last = *pl.shuffled_order.last().unwrap();
+        pl.set_current(last);
+        assert!(!pl.has_next(false));
+    }
+
+    #[test]
+    fn shuffle_from_plays_every_track_once_from_the_chosen_one() {
+        let mut pl = five();
+        pl.set_shuffle(true);
+        pl.set_current(3);
+        pl.shuffle_from(3);
+        let mut seen = vec![3];
+        while let Some(i) = pl.next_index(false) {
+            seen.push(i);
+        }
+        seen.sort();
+        assert_eq!(seen, vec![0, 1, 2, 3, 4]);
     }
 }
 

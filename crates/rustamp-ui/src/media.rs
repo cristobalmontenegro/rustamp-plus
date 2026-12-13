@@ -187,7 +187,12 @@ pub fn play_playlist_index(
 ) -> bool {
     let entry = state.playlist.read().entries().get(index).cloned();
     if let Some(entry) = entry {
-        state.playlist.write().set_current(index);
+        {
+            let mut pl = state.playlist.write();
+            pl.set_current(index);
+            // Con aleatorio, desde la pista elegida suenan todas las demás.
+            pl.shuffle_from(index);
+        }
         audio.send(PlayerCommand::PlayTrack(entry.location));
         true
     } else {
