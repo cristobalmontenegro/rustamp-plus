@@ -90,6 +90,7 @@ enum WinKind {
     Analysis,
     Reverse,
     Lyrics,
+    Dj,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -105,6 +106,8 @@ enum SliderDrag {
     Crossfade,
     NormalizeTarget,
     BpmTarget,
+    DjBars,
+    DjWindowBars,
 }
 
 /// Ancho (unidades) de la zona "Rename" en el selector de playlists.
@@ -312,6 +315,10 @@ pub struct RustampApp {
     dirty_analysis: bool,
     dirty_normalize: bool,
     dirty_lyrics: bool,
+    dirty_dj: bool,
+    dj_actions: Vec<(crate::dj_view::Rect, crate::dj_view::DjAction)>,
+    dj_slider: crate::dj_view::Rect,
+    dj_last_paint: std::time::Instant,
     /// Letras de la pista actual: (ruta, resultado). None = sin cargar.
     lyrics: Option<(PathBuf, Option<rustamp_tools::lyrics::Lyrics>)>,
     lyrics_rx: Option<std::sync::mpsc::Receiver<(PathBuf, Result<Option<rustamp_tools::lyrics::Lyrics>, String>)>>,
@@ -426,6 +433,20 @@ pub struct RustampApp {
     stretch_quality: u8,
     /// Último clic en una barra (doble clic = valor por defecto).
     last_slider_click: Option<(SliderDrag, std::time::Instant)>,
+    /// Modo DJ (mezclas con beats alineados) y sus ajustes.
+    dj_enabled: bool,
+    dj_bars: u32,
+    dj_bass_swap: bool,
+    dj_cues: std::collections::BTreeMap<String, rustamp_core::dj::DjCue>,
+    /// Estado de la próxima mezcla DJ (Settings → DJ, status).
+    dj_status: String,
+    /// Último plan enviado al motor.
+    dj_last_plan: Option<rustamp_core::dj::DjPlan>,
+    dj_last_check: std::time::Instant,
+    /// La pista actual entró con una mezcla DJ: su velocidad la puso el
+    /// motor (igualada a la saliente) y BPM Sync no la toca.
+    dj_pending_hold: bool,
+    dj_rate_hold: Option<PathBuf>,
     /// Sincronización por tempo activada.
     bpm_sync_enabled: bool,
     /// BPM objetivo de la sincronización.
@@ -454,6 +475,10 @@ pub struct RustampApp {
     info_scroll: u32,
     info_content_h: u32,
     info_actions: Vec<(crate::track_info::Rect, crate::track_info::InfoAction)>,
+    /// Pistas de las franjas de la ventana DJ (0 = la que suena, 1 = la siguiente).
+    dj_cue_paths: Vec<PathBuf>,
+    /// Arrastre de un punto DJ: (franja, ¿entrada?, rectángulo).
+    cue_drag: Option<(usize, bool, crate::track_info::Rect)>,
     /// Información online (MusicBrainz + Wikipedia) de la pista actual.
     online_enabled: bool,
     online_key: Option<String>,
@@ -549,6 +574,10 @@ impl RustampApp {
             dirty_analysis: true,
             dirty_normalize: true,
             dirty_lyrics: true,
+            dirty_dj: true,
+            dj_actions: Vec::new(),
+            dj_slider: (0, 0, 0, 0),
+            dj_last_paint: std::time::Instant::now(),
             lyrics: None,
             lyrics_rx: None,
             lyrics_error: None,
@@ -619,6 +648,15 @@ impl RustampApp {
             transpose_semitones: 0.0,
             stretch_quality: 1,
             last_slider_click: None,
+            dj_enabled: false,
+            dj_bars: 8,
+            dj_bass_swap: true,
+            dj_cues: std::collections::BTreeMap::new(),
+            dj_status: String::new(),
+            dj_last_plan: None,
+            dj_last_check: std::time::Instant::now(),
+            dj_pending_hold: false,
+            dj_rate_hold: None,
             bpm_sync_enabled: false,
             bpm_sync_target_bpm: 128.0,
             current_bpm: None,
@@ -635,6 +673,8 @@ impl RustampApp {
             info_scroll: 0,
             info_content_h: 0,
             info_actions: Vec::new(),
+            dj_cue_paths: Vec::new(),
+            cue_drag: None,
             online_enabled: true,
             online_key: None,
             online_info: None,
@@ -681,10 +721,11 @@ impl RustampApp {
             WinKind::Analysis => "analysis",
             WinKind::Reverse => "reverse",
             WinKind::Lyrics => "lyrics",
+            WinKind::Dj => "dj",
         }
     }
 
-    const ALL_KINDS: [WinKind; 9] = [
+    const ALL_KINDS: [WinKind; 10] = [
         WinKind::Main,
         WinKind::Playlist,
         WinKind::Eq,
@@ -694,6 +735,7 @@ impl RustampApp {
         WinKind::Analysis,
         WinKind::Reverse,
         WinKind::Lyrics,
+        WinKind::Dj,
     ];
 
     fn location_key(location: &MediaLocation) -> String {
@@ -728,6 +770,10 @@ impl RustampApp {
         self.stretch_quality = session.stretch_quality;
         self.bpm_sync_enabled = session.bpm_sync_enabled;
         self.bpm_sync_target_bpm = session.bpm_sync_target_bpm;
+        self.dj_enabled = session.dj_enabled;
+        self.dj_bars = session.dj_bars;
+        self.dj_bass_swap = session.dj_bass_swap;
+        self.dj_cues = session.dj_cues.clone();
         self.settings_tab = session.settings_tab;
         self.eq_preset = session.eq_preset.clone();
         *self.state.repeat.write() = session.repeat;
@@ -836,6 +882,10 @@ impl RustampApp {
             stretch_quality: self.stretch_quality,
             bpm_sync_enabled: self.bpm_sync_enabled,
             bpm_sync_target_bpm: self.bpm_sync_target_bpm,
+            dj_enabled: self.dj_enabled,
+            dj_bars: self.dj_bars,
+            dj_bass_swap: self.dj_bass_swap,
+            dj_cues: self.dj_cues.clone(),
             favorites_filter: *self.state.favorites_filter.read(),
             equalizer: *self.state.equalizer.read(),
             eq_preset: self.eq_preset.clone(),
@@ -1037,6 +1087,7 @@ impl RustampApp {
             WinKind::Analysis => self.dirty_analysis,
             WinKind::Reverse => self.dirty_reverse,
             WinKind::Lyrics => self.dirty_lyrics,
+            WinKind::Dj => self.dirty_dj,
         }
     }
 
@@ -1075,6 +1126,7 @@ impl RustampApp {
             WinKind::Analysis => "Analysis",
             WinKind::Reverse => "Reverse",
             WinKind::Lyrics => "Lyrics",
+            WinKind::Dj => "DJ",
         }
     }
 
@@ -1093,6 +1145,7 @@ impl RustampApp {
             WinKind::Analysis => WindowKind::Analysis,
             WinKind::Reverse => WindowKind::Reverse,
             WinKind::Lyrics => WindowKind::Lyrics,
+            WinKind::Dj => WindowKind::Dj,
         }
     }
 
@@ -1298,6 +1351,7 @@ impl RustampApp {
                 WinKind::Speed => (main.width as i32 / 3, main.height as i32 + 32),
                 WinKind::Analysis => (main.width as i32 / 2, main.height as i32 + 32),
                 WinKind::Lyrics => (main.width as i32, 0),
+                WinKind::Dj => (main.width as i32, main.height as i32),
                 WinKind::Reverse => (main.width as i32 / 5, main.height as i32 + 64),
                 WinKind::Main => (0, 0),
             };
@@ -1356,6 +1410,7 @@ impl RustampApp {
             WinKind::Analysis => self.dirty_analysis = true,
             WinKind::Reverse => self.dirty_reverse = true,
             WinKind::Lyrics => self.dirty_lyrics = true,
+            WinKind::Dj => self.dirty_dj = true,
         }
         // Honor persisted windowshade on the main window.
         if kind == WinKind::Main && self.state.config.read().windowshade {
@@ -1453,6 +1508,7 @@ impl RustampApp {
             WinKind::Analysis => self.dirty_analysis = true,
             WinKind::Reverse => self.dirty_reverse = true,
             WinKind::Lyrics => self.dirty_lyrics = true,
+            WinKind::Dj => self.dirty_dj = true,
             _ => {}
         }
         if let Some((window, ws)) = self.windows.iter_mut().find(|(_, ws)| ws.kind == kind) {
@@ -1718,6 +1774,10 @@ impl RustampApp {
             transpose_semitones: self.transpose_semitones,
             stretch_quality: self.stretch_quality,
             current_camelot: self.current_full.as_ref().and_then(|f| f.camelot.as_deref()),
+            dj_enabled: self.dj_enabled,
+            dj_bars: self.dj_bars,
+            dj_bass_swap: self.dj_bass_swap,
+            dj_status: &self.dj_status,
         };
 
         let mut img = match kind {
@@ -1726,7 +1786,7 @@ impl RustampApp {
             WinKind::Eq => self.theme.paint_eq(&ctx),
             WinKind::Settings => self.theme.paint_settings(&ctx),
             WinKind::Tools => self.theme.paint_tools(&ctx),
-            WinKind::Speed | WinKind::Analysis | WinKind::Reverse | WinKind::Lyrics => {
+            WinKind::Speed | WinKind::Analysis | WinKind::Reverse | WinKind::Lyrics | WinKind::Dj => {
                 self.theme.paint_tool_window(&ctx, Self::to_window_kind(kind))
             }
         };
@@ -3010,6 +3070,9 @@ impl RustampApp {
         if kind == WinKind::Analysis {
             self.paint_track_info_window(&mut img);
         }
+        if kind == WinKind::Dj {
+            self.paint_dj_window(&mut img);
+        }
         if kind == WinKind::Tools {
             let scale = self.scale().max(1);
             let top_units = if self.theme.id() == ThemeId::RustampClassic { 16 } else { 24 };
@@ -3027,6 +3090,12 @@ impl RustampApp {
                         "BPM Sync{}: {:.0} BPM · right-click: Settings → BPM Sync",
                         if self.bpm_sync_enabled { " ON" } else { "" },
                         self.bpm_sync_target_bpm
+                    )),
+                    SkinButton::DjToggle if kind == WinKind::Main => Some(format!(
+                        "DJ mode{}: crossfades with the beats lined up ({} bars){} · right-click: Settings → DJ",
+                        if self.dj_enabled { " ON" } else { "" },
+                        self.dj_bars,
+                        if self.dj_status.is_empty() { String::new() } else { format!(" · {}", self.dj_status) }
                     )),
                     SkinButton::TogglePitchLock if kind == WinKind::Main => Some(format!(
                         "Pitch lock{}: change the speed without changing the key · right-click: Settings → Pitch",
@@ -3228,6 +3297,7 @@ impl RustampApp {
             SliderDrag::Crossfade => self.set_crossfade_ms(4000),
             SliderDrag::NormalizeTarget => self.set_normalize_target(-14.0),
             SliderDrag::BpmTarget => self.set_bpm_target(120.0),
+            SliderDrag::DjBars | SliderDrag::DjWindowBars => self.set_dj_bars(8),
             SliderDrag::Transpose => self.set_transpose(0.0),
             SliderDrag::LyricsOffset => self.set_lyrics_offset(0),
         }
@@ -3256,6 +3326,11 @@ impl RustampApp {
             SliderDrag::Transpose => {
                 let st = rustamp_skin::theme::semitones_from_ratio(self.theme.settings_slider_ratio(x, scale));
                 self.set_transpose(st);
+            }
+            SliderDrag::DjWindowBars => {
+                let (bx, _, bw, _) = self.dj_slider;
+                let ratio = (x - bx as i32) as f64 / bw.max(1) as f64;
+                self.set_dj_bars(crate::dj_view::bars_from_ratio(ratio));
             }
             SliderDrag::LyricsOffset => {
                 let (bx, _, bw, _) = self.lyrics_slider;
@@ -3308,6 +3383,12 @@ impl RustampApp {
             SliderDrag::BpmTarget => {
                 let bpm = rustamp_core::sync::bpm_from_ratio(self.theme.settings_slider_ratio(x, scale));
                 self.set_bpm_target(bpm);
+            }
+            SliderDrag::DjBars => {
+                let r = self.theme.settings_slider_ratio(x, scale);
+                let n = rustamp_core::dj::DJ_BARS.len() - 1;
+                let i = (r * n as f64).round() as usize;
+                self.set_dj_bars(rustamp_core::dj::DJ_BARS[i.min(n)]);
             }
             SliderDrag::UiScale => {
                 let new_percent =
@@ -3631,6 +3712,16 @@ impl RustampApp {
             "playback_rate": self.playback_rate,
             "pitch_lock": self.pitch_lock,
             "mix_enabled": self.mix_enabled,
+            "dj_enabled": self.dj_enabled,
+            "dj_bars": self.dj_bars,
+            "dj_status": self.dj_status,
+            "dj_plan": self.dj_last_plan.as_ref().map(|p| serde_json::json!({
+                "out_start_ms": p.out_start_ms,
+                "in_start_ms": p.in_start_ms,
+                "tempo_ratio": p.tempo_ratio,
+                "fade_track_ms": p.fade_track_ms,
+                "in": format!("{:?}", p.in_location),
+            })),
             "reverse": self.reverse_enabled,
             "theme": self.state.config.read().theme.clone(),
             "settings_tab": self.settings_tab,
@@ -3991,6 +4082,9 @@ impl RustampApp {
                 }
                 if parsed == WinKind::Lyrics && self.lyrics_click(x, y) {
                     return DevResponse::ok("consumed by lyrics");
+                }
+                if parsed == WinKind::Dj && self.dj_click(x, y) {
+                    return DevResponse::ok("consumed by dj");
                 }
                 if parsed == WinKind::Tools && self.tools_panel_click(x, y) {
                     return DevResponse::ok("consumed by tools panel");
@@ -4447,6 +4541,32 @@ impl RustampApp {
             }
             SkinButton::ToggleReverse => self.toggle_window(WinKind::Reverse, event_loop),
             SkinButton::ToggleMixButton => self.toggle_mix_enabled(),
+            SkinButton::DjToggle => {
+                // Apagado → encender y abrir la ventana DJ. Encendido con la
+                // ventana cerrada → abrirla. Encendido y abierta → apagar.
+                let open = self.windows.iter().any(|(_, ws)| ws.kind == WinKind::Dj);
+                if !self.dj_enabled {
+                    self.toggle_dj_enabled();
+                    if !open {
+                        self.show_window(WinKind::Dj, event_loop);
+                    }
+                } else if !open && kind == WinKind::Main {
+                    self.show_window(WinKind::Dj, event_loop);
+                    self.dirty_main = true;
+                } else {
+                    self.toggle_dj_enabled();
+                }
+            }
+            SkinButton::DjBarsSlider => {
+                self.begin_slider(SliderDrag::DjBars, x, y);
+            }
+            SkinButton::DjBassSwap(on) => {
+                if self.dj_bass_swap != on {
+                    self.dj_bass_swap = on;
+                    self.status_message = if on { "DJ: bass swap halfway".into() } else { "DJ: bass fades together".into() };
+                    self.dj_settings_changed();
+                }
+            }
             SkinButton::SetSpeed(percent) => {
                 let rate = (percent as f64 / 100.0).clamp(SPEED_MIN, SPEED_MAX);
                 self.playback_rate = rate;
@@ -4664,6 +4784,7 @@ impl RustampApp {
                 WinKind::Analysis,
                 WinKind::Reverse,
                 WinKind::Lyrics,
+                WinKind::Dj,
             ] {
                 if seen.contains(&other) {
                     continue;
@@ -4707,7 +4828,7 @@ impl RustampApp {
             vec![kind]
         };
 
-        let anchors: Vec<WindowRect> = [WinKind::Main, WinKind::Eq, WinKind::Playlist, WinKind::Tools, WinKind::Speed, WinKind::Analysis, WinKind::Reverse, WinKind::Lyrics]
+        let anchors: Vec<WindowRect> = [WinKind::Main, WinKind::Eq, WinKind::Playlist, WinKind::Tools, WinKind::Speed, WinKind::Analysis, WinKind::Reverse, WinKind::Lyrics, WinKind::Dj]
             .into_iter()
             .filter(|k| !exclude.contains(k))
             .filter_map(|k| self.window_rect(k))
@@ -5206,6 +5327,192 @@ impl RustampApp {
         };
     }
 
+    /// ¿Falta analizar `path` (o le falta la rejilla de beats con modo DJ)?
+    fn needs_analysis(&self, path: &std::path::Path) -> bool {
+        match self.analysis_cache.get_full(path) {
+            None => true,
+            Some(full) => self.dj_enabled && !full.has_beat_grid(),
+        }
+    }
+
+    fn toggle_dj_enabled(&mut self) {
+        self.dj_enabled = !self.dj_enabled;
+        if self.dj_enabled && !self.mix_enabled {
+            // El modo DJ mezcla: enciende Mix si estaba apagado.
+            self.toggle_mix_enabled();
+        }
+        self.status_message = if self.dj_enabled {
+            format!("Modo DJ activado ({} compases)", self.dj_bars)
+        } else {
+            "Modo DJ desactivado".into()
+        };
+        if !self.dj_enabled && self.windows.iter().any(|(_, ws)| ws.kind == WinKind::Dj) {
+            self.destroy_window(WinKind::Dj);
+        }
+        if self.dj_enabled {
+            if let Some(p) = self.current_track_path() {
+                if self.needs_analysis(&p) {
+                    self.start_analysis(p);
+                }
+            }
+        }
+        self.dj_settings_changed();
+    }
+
+    fn set_dj_bars(&mut self, bars: u32) {
+        if !rustamp_core::dj::DJ_BARS.contains(&bars) || bars == self.dj_bars {
+            return;
+        }
+        self.dj_bars = bars;
+        self.status_message = format!("DJ: mezcla de {bars} compases");
+        self.dj_settings_changed();
+    }
+
+    fn dj_settings_changed(&mut self) {
+        self.dirty_settings = true;
+        self.dirty_dj = true;
+        self.dirty_main = true;
+        self.dj_last_plan = None;
+        self.update_dj_plan();
+        self.save_session(true);
+    }
+
+    /// Datos DJ de una pista (rejilla del análisis + cues manuales).
+    fn dj_track(&self, path: &std::path::Path) -> Option<rustamp_core::dj::DjTrack> {
+        let full = self.analysis_cache.get_full(path)?;
+        if !full.has_beat_grid() {
+            return None;
+        }
+        let cue = self.dj_cues.get(&path.display().to_string()).copied().unwrap_or_default();
+        Some(rustamp_core::dj::DjTrack {
+            beats: full.beats_s(),
+            downbeat: full.downbeat as usize,
+            confidence: full.beat_confidence.unwrap_or(0.0),
+            duration_s: full.duration_s,
+            bpm: full.bpm,
+            auto_in_s: full.mix_in_s,
+            auto_out_s: full.mix_out_s,
+            cue_in_s: cue.in_ms.map(|v| v as f64 / 1000.0),
+            cue_out_s: cue.out_ms.map(|v| v as f64 / 1000.0),
+        })
+    }
+
+    /// Próxima pista local según la lista (sin moverla).
+    fn peek_next_path(&self) -> Option<PathBuf> {
+        let repeat = *self.state.repeat.read();
+        let mut pl = self.state.playlist.read().clone();
+        let idx = match repeat {
+            rustamp_core::events::RepeatMode::One => pl.current_index(),
+            rustamp_core::events::RepeatMode::All => pl.next_index(true),
+            rustamp_core::events::RepeatMode::Off => pl.next_index(false),
+        }?;
+        pl.entries().get(idx)?.location.as_path().map(PathBuf::from)
+    }
+
+    /// Calcula la próxima mezcla DJ y se la pasa al motor (o la quita).
+    fn update_dj_plan(&mut self) {
+        self.dj_last_check = std::time::Instant::now();
+        let old_status = self.dj_status.clone();
+        let plan = self.compute_dj_plan();
+        if plan != self.dj_last_plan {
+            self.audio.send(PlayerCommand::SetDjPlan(plan.clone()));
+            self.dj_last_plan = plan;
+        }
+        if self.dj_status != old_status {
+            self.dirty_settings = true;
+            self.dirty_dj = true;
+        }
+    }
+
+    fn compute_dj_plan(&mut self) -> Option<rustamp_core::dj::DjPlan> {
+        if !self.dj_enabled {
+            self.dj_status.clear();
+            return None;
+        }
+        if !self.mix_enabled {
+            self.dj_status = "Turn Mix ON to use DJ mode".into();
+            return None;
+        }
+        if self.reverse_enabled {
+            self.dj_status = "Not while playing in reverse".into();
+            return None;
+        }
+        let Some(cur) = self.current_track_path() else {
+            self.dj_status = "Local files only".into();
+            return None;
+        };
+        let Some(next) = self.peek_next_path() else {
+            self.dj_status = "No next track".into();
+            return None;
+        };
+        let out = match self.dj_track(&cur) {
+            Some(t) => t,
+            None => {
+                if self.needs_analysis(&cur) {
+                    self.start_analysis(cur.clone());
+                }
+                self.dj_status = "Analyzing the beats of this track…".into();
+                return None;
+            }
+        };
+        let inc = match self.dj_track(&next) {
+            Some(t) => t,
+            None => {
+                if self.needs_analysis(&next) {
+                    self.start_analysis(next.clone());
+                }
+                self.dj_status = "Analyzing the beats of the next track…".into();
+                return None;
+            }
+        };
+        let settings = rustamp_core::dj::DjSettings {
+            bars: self.dj_bars,
+            bass_swap: self.dj_bass_swap,
+            bpm_sync: self.bpm_sync_enabled,
+        };
+        // La posición solo descarta puntos de salida ya pasados: con el
+        // plan ya enviado, se conserva mientras siga por delante.
+        let pos_s = *self.state.position_ms.read() as f64 / 1000.0;
+        if let Some(p) = self.dj_last_plan.as_ref() {
+            let same = p.out_location.as_path() == Some(cur.as_path()) && p.in_location.as_path() == Some(next.as_path());
+            if same && p.out_start_ms / 1000.0 > pos_s - 1.0 {
+                return self.dj_last_plan.clone();
+            }
+        }
+        match rustamp_core::dj::plan_mix(&out, &inc, &settings, pos_s) {
+            Ok(mix) => {
+                let at = crate::media::format_time_ms(mix.out_start_s as u64 * 1000);
+                self.dj_status = format!(
+                    "Next mix at {at}: {} bars, {:.0} → {:.0} BPM",
+                    mix.bars, mix.out_bpm, mix.in_bpm
+                );
+                Some(rustamp_core::dj::DjPlan::new(
+                    rustamp_core::MediaLocation::local(&cur),
+                    rustamp_core::MediaLocation::local(&next),
+                    &mix,
+                ))
+            }
+            Err(why) => {
+                self.dj_status = format!("Normal crossfade: {why}");
+                None
+            }
+        }
+    }
+
+    /// Revisión periódica del plan DJ (la lista o la posición cambian).
+    fn dj_tick(&mut self) {
+        if self.dj_enabled && self.dj_last_check.elapsed() >= std::time::Duration::from_secs(2) {
+            self.update_dj_plan();
+        }
+        // La marca de reproducción de la ventana DJ avanza dos veces por segundo.
+        if self.dj_last_paint.elapsed() >= std::time::Duration::from_millis(500)
+            && self.windows.iter().any(|(_, ws)| ws.kind == WinKind::Dj && ws.visible)
+        {
+            self.dj_last_paint = std::time::Instant::now();
+            self.dirty_dj = true;
+        }
+    }
+
     fn toggle_mix_enabled(&mut self) {
         self.mix_enabled = !self.mix_enabled;
         if self.mix_enabled && self.mix_ms == 0 {
@@ -5341,7 +5648,13 @@ impl RustampApp {
         }
         let cached = path.as_ref().and_then(|p| self.analysis_cache.get_full(p).cloned());
         match (path, cached) {
-            (Some(_), Some(full)) => self.apply_full_analysis(full),
+            (Some(p), Some(full)) => {
+                // Modo DJ: análisis de antes de la rejilla de beats → rehacer.
+                if self.dj_enabled && !full.has_beat_grid() && !self.batch_analysis_running {
+                    self.start_analysis(p);
+                }
+                self.apply_full_analysis(full)
+            }
             (Some(p), None) => {
                 self.current_full = None;
                 // BPM/LUFS sueltos de análisis antiguos, mientras tanto.
@@ -5371,9 +5684,11 @@ impl RustampApp {
         self.dirty_settings = true;
         self.dirty_main = true;
         self.apply_normalization_gain();
-        if self.bpm_sync_enabled && self.current_bpm.is_some() {
+        let dj_held = self.dj_rate_hold.is_some() && self.dj_rate_hold == self.current_track_path();
+        if self.bpm_sync_enabled && self.current_bpm.is_some() && !dj_held {
             self.apply_bpm_sync();
         }
+        self.update_dj_plan();
     }
 
     /// Lanza el análisis forense de todas las pistas locales de la playlist.
@@ -5564,10 +5879,11 @@ impl RustampApp {
             }
         }
         if let Some(next) = self.analysis_queued.take() {
-            if self.analysis_cache.get_full(&next).is_none() {
+            if self.needs_analysis(&next) {
                 self.start_analysis(next);
             }
         }
+        self.update_dj_plan();
     }
 
     /// Calcula la ganancia de normalización hacia el objetivo LUFS.
@@ -5658,6 +5974,7 @@ impl RustampApp {
             "speed" => Some(WinKind::Speed),
             "analysis" | "analyze" => Some(WinKind::Analysis),
             "lyrics" => Some(WinKind::Lyrics),
+            "dj" => Some(WinKind::Dj),
             "reverse" => Some(WinKind::Reverse),
             _ => None,
         }
@@ -5856,6 +6173,7 @@ impl RustampApp {
         self.status_message = self.tools_output.clone();
     }
     fn poll_audio(&mut self) {
+        self.dj_tick();
         self.poll_analysis_result();
         self.poll_tools_result();
         self.poll_spotdl_download();
@@ -5870,8 +6188,23 @@ impl RustampApp {
                 PlaybackEvent::Spectrum(bars) => {
                     latest_spectrum = Some(bars);
                 }
+                PlaybackEvent::DjMixStarted { rate } => {
+                    // La entrante ya suena igualada a la saliente.
+                    self.playback_rate = rate;
+                    self.dj_pending_hold = true;
+                    self.dj_last_plan = None;
+                    self.dirty_speed = true;
+                    self.dirty_main = true;
+                }
                 PlaybackEvent::TrackChanged { index, title, .. } => {
+                    self.dj_last_plan = None;
                     self.state.playlist.write().set_current(index);
+                    // Entró con mezcla DJ: su velocidad ya la fijó el motor.
+                    self.dj_rate_hold = if std::mem::take(&mut self.dj_pending_hold) {
+                        self.current_track_path()
+                    } else {
+                        None
+                    };
                     self.track_title = title;
                     self.ensure_playlist_visible(index);
                     self.dirty_main = true;
@@ -5881,6 +6214,10 @@ impl RustampApp {
                     // Info y análisis de la pista nueva (de la caché o en
                     // segundo plano si nunca se analizó).
                     self.refresh_track_info();
+                    if self.dj_rate_hold.is_some() {
+                        self.status_message = format!("Mezcla DJ → {}", self.track_title);
+                    }
+                    self.update_dj_plan();
                 }
                 PlaybackEvent::PositionMs(_) => {
                     // Position is also written into state by the audio thread.
@@ -6081,6 +6418,9 @@ impl ApplicationHandler<UiAction> for RustampApp {
                 if let Some(drag) = self.slider_drag {
                     self.apply_slider_at(drag, x, y);
                 }
+                if self.cue_drag.is_some() {
+                    self.drag_cue_to(x.max(0) as u32);
+                }
                 if self.tools_panel.drag_to(x) {
                     self.dirty_tools = true;
                 }
@@ -6113,6 +6453,8 @@ impl ApplicationHandler<UiAction> for RustampApp {
                                 // Botón Analyze de Track Info.
                             } else if kind == WinKind::Lyrics && self.lyrics_click(x, y) {
                                 // Ventana de letras.
+                            } else if kind == WinKind::Dj && self.dj_click(x, y) {
+                                // Ventana DJ.
                             } else if kind == WinKind::Tools && self.tools_panel_click(x, y) {
                                 // Panel de herramientas.
                             } else if kind == WinKind::Playlist
@@ -6125,6 +6467,9 @@ impl ApplicationHandler<UiAction> for RustampApp {
                         }
                         ElementState::Released => {
                             self.slider_drag = None;
+                            if self.cue_drag.take().is_some() {
+                                self.save_session(true);
+                            }
                             self.tools_panel.end_drag();
                             self.speed_hold = None;
                             self.playlist_drag_from = None;
@@ -6172,6 +6517,7 @@ impl ApplicationHandler<UiAction> for RustampApp {
                     Some(SkinButton::TogglePitchLock) => Some(4),
                     Some(SkinButton::NormalizeToggle) => Some(2),
                     Some(SkinButton::ToggleMixButton) => Some(1),
+                    Some(SkinButton::DjToggle) => Some(7),
                     _ => None,
                 };
                 if let Some(tab) = tab {
@@ -6236,6 +6582,16 @@ impl ApplicationHandler<UiAction> for RustampApp {
                         let current = if self.mix_enabled { self.mix_ms as i32 } else { 0 };
                         let ms = (current + steps * 500).clamp(0, 30_000) as u32;
                         self.set_crossfade_ms(ms);
+                    } else if ws.kind == WinKind::Settings && self.settings_tab == 7 {
+                        // Rueda en Settings → DJ: compases anteriores/siguientes.
+                        let steps = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => y.signum() as i32,
+                            MouseScrollDelta::PixelDelta(p) => p.y.signum() as i32,
+                        };
+                        let bars = rustamp_core::dj::DJ_BARS;
+                        let i = bars.iter().position(|b| *b == self.dj_bars).unwrap_or(1) as i32;
+                        let j = (i + steps).clamp(0, bars.len() as i32 - 1) as usize;
+                        self.set_dj_bars(bars[j]);
                     } else if ws.kind == WinKind::Settings
                         && (2..=4).contains(&self.settings_tab)
                     {
@@ -6301,6 +6657,7 @@ impl ApplicationHandler<UiAction> for RustampApp {
                             WinKind::Analysis => self.dirty_analysis = false,
                             WinKind::Reverse => self.dirty_reverse = false,
                             WinKind::Lyrics => self.dirty_lyrics = false,
+                            WinKind::Dj => self.dirty_dj = false,
                         }
                         self.render_window(window_id, ws_kind);
                     }
@@ -7912,6 +8269,108 @@ impl RustampApp {
         self.info_scroll = self.info_scroll.min(layout.content_h.saturating_sub(view_h));
     }
 
+    /// Ventana DJ: modo, compases, graves y puntos de mezcla.
+    fn paint_dj_window(&mut self, img: &mut RgbaImage) {
+        let scale = self.scale().max(1);
+        let top_units = if self.theme.id() == ThemeId::RustampClassic { 16 } else { 24 };
+        let top = Self::sp(top_units, scale);
+        let style = self.theme.modal_style();
+        // Puntos de mezcla DJ: esta pista y la siguiente.
+        let mut cue_data = Vec::new();
+        if let Some(cur) = self.current_track_path().filter(|_| self.dj_enabled) {
+            let pos = *self.state.position_ms.read() as f64 / 1000.0;
+            cue_data.push((cur, "This track".to_string(), Some(pos)));
+            if let Some(next) = self.peek_next_path() {
+                let name = next.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                cue_data.push((next, format!("Next: {name}"), None));
+            }
+        }
+        let mut owned = Vec::new();
+        for (path, label, pos) in cue_data {
+            let (Some(t), Some(full)) = (self.dj_track(&path), self.analysis_cache.get_full(&path)) else {
+                continue;
+            };
+            let n = self.dj_bars as usize * rustamp_core::dj::BEATS_PER_BAR;
+            let in_s = t.mix_in_index().map(|k| t.beats[k]);
+            let out_k = t.mix_out_index(self.dj_bars);
+            let out_s = out_k.map(|k| t.beats[k]);
+            let fade_s = out_k
+                .map(|k| rustamp_core::dj::grid_at(&t.beats, (k + n) as f64) - t.beats[k])
+                .unwrap_or(0.0);
+            owned.push((path, label, pos, full.wave.clone(), full.bpm, t, in_s, out_s, fade_s));
+        }
+        self.dj_cue_paths = owned.iter().map(|o| o.0.clone()).collect();
+        let dj_views: Vec<crate::dj_view::DjCueView<'_>> = owned
+            .iter()
+            .map(|(_, label, pos, wave, bpm, t, in_s, out_s, fade_s)| crate::dj_view::DjCueView {
+                label: label.clone(),
+                duration_s: t.duration_s,
+                beats: &t.beats,
+                downbeat: t.downbeat,
+                wave,
+                in_s: *in_s,
+                out_s: *out_s,
+                in_manual: t.cue_in_s.is_some(),
+                out_manual: t.cue_out_s.is_some(),
+                fade_s: *fade_s,
+                bpm: *bpm,
+                position_s: *pos,
+            })
+            .collect();
+        let bpm_now = self.current_full.as_ref().and_then(|f| f.bpm).map(|b| b * self.playback_rate);
+        let input = crate::dj_view::DjInput {
+            enabled: self.dj_enabled,
+            bars: self.dj_bars,
+            bars_s: bpm_now.filter(|b| *b > 0.0).map(|b| self.dj_bars as f64 * 4.0 * 60.0 / b),
+            bass_swap: self.dj_bass_swap,
+            status: &self.dj_status,
+            cues: &dj_views,
+        };
+        let layout = crate::dj_view::paint(img, &style, scale, top, &input);
+        self.dj_actions = layout.actions;
+        self.dj_slider = layout.slider;
+    }
+
+    fn dj_click(&mut self, x: i32, y: i32) -> bool {
+        use crate::dj_view::DjAction;
+        let (sx, sy, sw, sh) = self.dj_slider;
+        if sw > 0 && x >= sx as i32 && x < (sx + sw) as i32 && y >= sy as i32 && y < (sy + sh) as i32 {
+            self.begin_slider(SliderDrag::DjWindowBars, x, y);
+            return true;
+        }
+        let (ux, uy) = (x.max(0) as u32, y.max(0) as u32);
+        let Some((rect, action)) = self
+            .dj_actions
+            .iter()
+            .find(|((bx, by, bw, bh), _)| ux >= *bx && ux < bx + bw && uy >= *by && uy < by + bh)
+            .cloned()
+        else {
+            return false;
+        };
+        match action {
+            DjAction::Toggle => self.toggle_dj_enabled(),
+            DjAction::BassSwap => {
+                self.dj_bass_swap = !self.dj_bass_swap;
+                self.status_message = if self.dj_bass_swap { "DJ: bass swap halfway".into() } else { "DJ: bass fades together".into() };
+                self.dj_settings_changed();
+            }
+            DjAction::CueStrip(slot) => {
+                let is_in = self.cue_nearest_is_in(slot, rect, ux);
+                self.cue_drag = Some((slot, is_in, rect));
+                self.drag_cue_to(ux);
+            }
+            DjAction::CueReset(slot) => {
+                if let Some(p) = self.dj_cue_paths.get(slot) {
+                    self.dj_cues.remove(&p.display().to_string());
+                    self.status_message = "DJ: back to the automatic mix points".into();
+                    self.dj_cues_changed();
+                }
+            }
+        }
+        self.dirty_dj = true;
+        true
+    }
+
     /// Artista y título para buscar online (etiquetas, o "Artista - Título").
     fn online_query(&self) -> Option<(String, String)> {
         let info = self.track_info.as_ref()?;
@@ -8041,6 +8500,56 @@ impl RustampApp {
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
             Err(_) => self.online_rx = None,
         }
+    }
+
+    fn cue_time_at(&self, slot: usize, rect: crate::track_info::Rect, x: u32) -> Option<(PathBuf, rustamp_core::dj::DjTrack, f64)> {
+        let path = self.dj_cue_paths.get(slot)?.clone();
+        let t = self.dj_track(&path)?;
+        let (rx, _, rw, _) = rect;
+        let f = (x.saturating_sub(rx) as f64 / rw.max(1) as f64).clamp(0.0, 1.0);
+        let time = f * t.duration_s;
+        Some((path, t, time))
+    }
+
+    /// ¿El clic en la franja está más cerca de la entrada que de la salida?
+    fn cue_nearest_is_in(&self, slot: usize, rect: crate::track_info::Rect, x: u32) -> bool {
+        let Some((_, t, time)) = self.cue_time_at(slot, rect, x) else { return true };
+        let in_s = t.mix_in_index().map(|k| t.beats[k]);
+        let out_s = t.mix_out_index(self.dj_bars).map(|k| t.beats[k]);
+        match (in_s, out_s) {
+            (Some(i), Some(o)) => (time - i).abs() <= (time - o).abs(),
+            (None, Some(_)) => false,
+            _ => true,
+        }
+    }
+
+    /// Lleva el punto que se arrastra al compás más cercano a `x`.
+    fn drag_cue_to(&mut self, x: u32) {
+        let Some((slot, is_in, rect)) = self.cue_drag else { return };
+        let Some((path, t, time)) = self.cue_time_at(slot, rect, x) else { return };
+        let Some(k) = t.nearest_downbeat(time) else { return };
+        let ms = (t.beats[k] * 1000.0).round() as u64;
+        let key = path.display().to_string();
+        let cue = self.dj_cues.entry(key).or_default();
+        let field = if is_in { &mut cue.in_ms } else { &mut cue.out_ms };
+        if *field == Some(ms) {
+            return;
+        }
+        *field = Some(ms);
+        let when = crate::media::format_time_ms(ms);
+        self.status_message = if is_in {
+            format!("DJ: this track will come in at {when}")
+        } else {
+            format!("DJ: the mix out of this track starts at {when}")
+        };
+        self.dj_cues_changed();
+    }
+
+    fn dj_cues_changed(&mut self) {
+        self.dj_cues.retain(|_, c| !c.is_empty());
+        self.dj_last_plan = None;
+        self.update_dj_plan();
+        self.dirty_dj = true;
     }
 
     fn scroll_track_info(&mut self, delta_px: i32) {

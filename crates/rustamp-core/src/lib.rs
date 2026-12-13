@@ -3,6 +3,7 @@
 pub mod config;
 pub mod cue;
 pub mod dev;
+pub mod dj;
 pub mod eq;
 pub mod events;
 pub mod media_location;

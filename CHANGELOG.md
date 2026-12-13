@@ -2,6 +2,21 @@
 
 Las notas completas de cada versión están en `docs/release-notes/`.
 
+## 0.6.0 — 2026-12-13
+
+- Modo DJ: mezclas con los beats alineados (tempo igualado, entrada en un
+  tiempo fuerte, 4/8/16/32 compases, intercambio de graves). Ventana DJ con
+  forma de onda y compases para elegir dónde entra la siguiente pista y
+  dónde empieza la mezcla. Si la rejilla no es fiable, mezcla normal.
+- Arreglado: con aleatorio activo la música se paraba ~30 s antes del final
+  de la última pista del orden (se preparaba una mezcla sin pista siguiente).
+  Aleatorio ahora empieza por la pista elegida y recorre toda la lista.
+- Arreglado: al reanudar con Play ya no vuelve a empezar la pista.
+- Limitador de picos (−1 dBFS) en la salida: antes una mezcla de dos pistas
+  fuertes recortaba (distorsión). Los cambios de normalización entre pistas
+  son graduales.
+- Saltos de posición exactos (antes podían caer unos ms antes).
+
 ## 0.5.2 — 2026-12-13
 
 - Playlists inteligentes: arreglado que la regla quedara vacía (el ejemplo

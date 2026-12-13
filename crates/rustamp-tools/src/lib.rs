@@ -7,6 +7,7 @@
 pub mod analysis;
 pub mod online;
 pub mod audio;
+pub mod beats;
 pub mod cache;
 pub mod cli;
 pub mod commands;

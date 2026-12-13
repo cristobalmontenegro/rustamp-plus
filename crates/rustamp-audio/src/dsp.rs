@@ -54,6 +54,61 @@ pub struct DspChain {
     filters_r: Vec<Biquad>,
     /// Normalization gain in dB (0.0 = off), applied on top of volume/EQ.
     normalization_gain_db: f32,
+    /// Preamp aplicado (sigue al pedido en ~20 ms: sin escalones).
+    preamp_now: f32,
+    limiter: Limiter,
+}
+
+/// Techo del limitador (−1 dBFS).
+pub const LIMIT_CEILING: f32 = 0.891;
+
+/// Limitador de picos con 1,5 ms de anticipación: baja la ganancia antes
+/// de que llegue el pico y la recupera en ~150 ms. Evita el recorte duro
+/// (distorsión) cuando dos pistas fuertes se suman en una mezcla.
+struct Limiter {
+    look: usize,
+    delay: Vec<[f32; 2]>,
+    req: Vec<f32>,
+    pos: usize,
+    gain: f32,
+    attack: f32,
+    release: f32,
+}
+
+impl Limiter {
+    fn new(sample_rate: f32) -> Self {
+        let look = ((sample_rate * 0.0015) as usize).max(8);
+        Self {
+            look,
+            delay: vec![[0.0; 2]; look],
+            req: vec![1.0; look],
+            pos: 0,
+            gain: 1.0,
+            attack: 1.0 - (-5.0 / look as f32).exp(),
+            release: 1.0 - (-1.0 / (0.15 * sample_rate)).exp(),
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let peak = l.abs().max(r.abs());
+        let need = if peak > LIMIT_CEILING { LIMIT_CEILING / peak } else { 1.0 };
+        let [dl, dr] = self.delay[self.pos];
+        let due = self.req[self.pos];
+        self.delay[self.pos] = [l, r];
+        self.req[self.pos] = need;
+        self.pos = (self.pos + 1) % self.look;
+        let target = self.req.iter().copied().fold(1.0f32, f32::min);
+        if target < self.gain {
+            self.gain += (target - self.gain) * self.attack;
+        } else {
+            self.gain += (target - self.gain) * self.release;
+        }
+        // La rampa casi siempre llega a tiempo; si le falta un poco, el
+        // pico que sale ahora manda (nunca pasa del techo).
+        let g = self.gain.min(due);
+        ((dl * g).clamp(-1.0, 1.0), (dr * g).clamp(-1.0, 1.0))
+    }
 }
 
 impl DspChain {
@@ -66,12 +121,19 @@ impl DspChain {
             filters_l: Vec::new(),
             filters_r: Vec::new(),
             normalization_gain_db: 0.0,
+            preamp_now: 1.0,
+            limiter: Limiter::new(sample_rate as f32),
         }
     }
 
     /// Normalization gain in dB, applied on top of volume and EQ.
     pub fn set_normalization_gain_db(&mut self, db: f32) {
         self.normalization_gain_db = db.clamp(-30.0, 30.0);
+    }
+
+    /// Retardo de la salida (anticipación del limitador), en cuadros.
+    pub fn latency_frames(&self) -> usize {
+        self.limiter.look
     }
 
     /// Current normalization gain in dB.
@@ -115,9 +177,12 @@ impl DspChain {
         }
         let preamp = self.eq.linear_preamp_gain()
             * 10_f32.powf(self.normalization_gain_db / 20.0);
+        let smooth = 1.0 - (-1.0 / (0.02 * self.sample_rate)).exp();
         for frame in samples.chunks_mut(channels) {
-            let mut l = frame.first().copied().unwrap_or(0.0) * preamp;
-            let mut r = frame.get(1).copied().unwrap_or(l) * preamp;
+            self.preamp_now += (preamp - self.preamp_now) * smooth;
+            let p = self.preamp_now;
+            let mut l = frame.first().copied().unwrap_or(0.0) * p;
+            let mut r = frame.get(1).copied().unwrap_or(l) * p;
 
             for filter in &mut self.filters_l {
                 l = filter.process(l);
@@ -126,9 +191,10 @@ impl DspChain {
                 r = filter.process(r);
             }
 
-            frame[0] = (l * self.left_gain).clamp(-1.0, 1.0);
+            let (l, r) = self.limiter.process(l * self.left_gain, r * self.right_gain);
+            frame[0] = l;
             if channels > 1 {
-                frame[1] = (r * self.right_gain).clamp(-1.0, 1.0);
+                frame[1] = r;
             }
         }
     }

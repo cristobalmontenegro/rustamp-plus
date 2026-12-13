@@ -4,6 +4,7 @@ pub mod app;
 pub mod dialog;
 pub mod dock;
 pub mod media;
+pub mod dj_view;
 pub mod track_info;
 pub mod lyrics_view;
 pub mod tools_panel;

@@ -243,6 +243,11 @@ impl TimeStretcher {
         }
     }
 
+    /// Origen ya recibido que todavía no salió (frames de origen).
+    fn buffered_src(&self) -> f64 {
+        (self.input_start + self.input_frames() as u64) as f64 - self.next_nominal
+    }
+
     /// Cambia el tempo en caliente (se aplica desde el próximo segmento).
     fn set_rate(&mut self, rate: f64) {
         self.rate = rate.clamp(MIN_RATE, MAX_RATE);
@@ -564,6 +569,29 @@ impl OutputConverter {
 
     pub fn is_drained(&self) -> bool {
         self.available() == 0 && self.pending_frames() == 0 && self.flushed
+    }
+
+    /// Frames de origen que ya entraron pero todavía no han sonado (lo que
+    /// hay en cola en cada etapa, pasado a frames de origen). Sirve para
+    /// saber qué parte de la pista se oye en este momento (modo DJ).
+    pub fn buffered_src_frames(&self) -> f64 {
+        let (tempo, step) = self.stage_rates();
+        let tempo = tempo.unwrap_or(1.0);
+        let dst_ch = self.dst_ch.max(1);
+        let k = self.effective_src_rate() as f64 / self.dst_rate.max(1) as f64;
+        let left = (self.available() / dst_ch) as f64;
+        let delay = match &self.kernel {
+            RateKernel::Fft { resampler, .. } => resampler.output_delay() as f64,
+            _ => 0.0,
+        };
+        let post_vs = (left + delay) * k + self.pending_frames() as f64;
+        let post_stretch = post_vs * step + self.varispeed.buffered_frames();
+        post_stretch * tempo + self.stretcher.as_ref().map_or(0.0, |s| s.buffered_src())
+    }
+
+    /// Frames de origen por frame de salida (velocidad × frecuencias).
+    pub fn src_per_out(&self) -> f64 {
+        self.rate * self.effective_src_rate() as f64 / self.dst_rate.max(1) as f64
     }
 
     pub fn available(&self) -> usize {

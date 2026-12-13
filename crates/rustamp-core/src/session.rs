@@ -97,6 +97,14 @@ pub struct SessionState {
     pub lyrics_analyze: bool,
     /// Desfase de la letra por pista (ruta → ms).
     pub lyrics_offsets: BTreeMap<String, i64>,
+    /// Modo DJ: mezclas con los beats alineados.
+    pub dj_enabled: bool,
+    /// Compases de la mezcla DJ (4, 8, 16 o 32).
+    pub dj_bars: u32,
+    /// Intercambio de graves a mitad de la mezcla DJ.
+    pub dj_bass_swap: bool,
+    /// Puntos de entrada/salida elegidos a mano (ruta → cue).
+    pub dj_cues: BTreeMap<String, crate::dj::DjCue>,
 }
 
 impl Default for SessionState {
@@ -125,6 +133,10 @@ impl Default for SessionState {
             lyrics_autosave: false,
             lyrics_analyze: false,
             lyrics_offsets: BTreeMap::new(),
+            dj_enabled: false,
+            dj_bars: 8,
+            dj_bass_swap: true,
+            dj_cues: BTreeMap::new(),
             windows: BTreeMap::new(),
             track: None,
             position_ms: 0,
@@ -181,6 +193,10 @@ impl SessionState {
             0.0
         };
         self.stretch_quality = self.stretch_quality.min(2);
+        if !crate::dj::DJ_BARS.contains(&self.dj_bars) {
+            self.dj_bars = 8;
+        }
+        self.dj_cues.retain(|_, c| !c.is_empty());
         let eq = &mut self.equalizer;
         eq.preamp_db = if eq.preamp_db.is_finite() { eq.preamp_db.clamp(-12.0, 12.0) } else { 0.0 };
         for b in eq.bands_db.iter_mut() {

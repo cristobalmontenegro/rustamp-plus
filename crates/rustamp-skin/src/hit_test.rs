@@ -108,6 +108,12 @@ pub enum SkinButton {
     ToggleReversePlayback,
     /// Mix / crossfade on/off toggle (crossed arrows).
     ToggleMixButton,
+    /// Modo DJ on/off (ventana principal y Settings → DJ).
+    DjToggle,
+    /// Settings → DJ: barra de compases de mezcla (4/8/16/32).
+    DjBarsSlider,
+    /// Settings → DJ: graves (true = intercambio a mitad de mezcla).
+    DjBassSwap(bool),
     /// Open settings window.
     Settings,
     /// Settings tab index (0 = Appearance).
@@ -416,6 +422,7 @@ pub fn hit_test_window(
         WindowKind::Speed => SkinButton::None,
         WindowKind::Analysis => SkinButton::None,
         WindowKind::Lyrics => SkinButton::None,
+        WindowKind::Dj => SkinButton::None,
         WindowKind::Reverse => SkinButton::None,
     }
 }
@@ -431,4 +438,6 @@ pub enum WindowKind {
     Analysis,
     Reverse,
     Lyrics,
+    /// Ventana DJ: puntos de mezcla de esta pista y la siguiente.
+    Dj,
 }

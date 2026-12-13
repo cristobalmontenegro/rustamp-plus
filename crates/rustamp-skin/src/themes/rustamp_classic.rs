@@ -46,6 +46,8 @@ pub const TOOLS_PANEL_W: u32 = 740;
 pub const TOOLS_PANEL_H: u32 = 540;
 /// Alto de la ventana Track Info.
 pub const INFO_H: u32 = 460;
+/// Alto de la ventana DJ.
+pub const DJ_H: u32 = 330;
 
 /// Layout de la ventana Tools (acciones de biblioteca).
 pub mod tools_window {
@@ -160,11 +162,12 @@ mod layout {
     pub const REVERSE_X: i32 = 125;
     pub const REVERSE_W: i32 = 20;
     pub const SHUF_X: i32 = 168;
-    pub const REP_X: i32 = 203;
+    pub const REP_X: i32 = 193;
     pub const TOGGLE_Y: i32 = 72;
-    pub const TOGGLE_W: i32 = 28;
+    pub const TOGGLE_W: i32 = 22;
+    pub const DJ_BTN_X: i32 = 243;
     pub const TOGGLE_H: i32 = 18;
-    pub const MIX_BTN_X: i32 = 238;
+    pub const MIX_BTN_X: i32 = 218;
     pub const TOOLS_BTN_X: i32 = 214;
     pub const EQ_BTN_X: i32 = 232;
     pub const PL_BTN_X: i32 = 250;
@@ -565,6 +568,13 @@ impl RustampClassicTheme {
                 h: sx(layout::TOGGLE_H, s),
                 button: SkinButton::ToggleMixButton,
             },
+            HitRegion {
+                x: sx(layout::DJ_BTN_X, s),
+                y: sx(layout::TOGGLE_Y, s),
+                w: sx(layout::TOGGLE_W, s),
+                h: sx(layout::TOGGLE_H, s),
+                button: SkinButton::DjToggle,
+            },
         ];
         let transport = [
             SkinButton::Previous,
@@ -860,7 +870,7 @@ impl RustampClassicTheme {
                 }
             }
             // Info de pista: el contenido lo pinta y lo maneja la app.
-            WindowKind::Analysis | WindowKind::Lyrics => {}
+            WindowKind::Analysis | WindowKind::Lyrics | WindowKind::Dj => {}
             WindowKind::Reverse => {
                 r.push(HitRegion {
                     x: pad,
@@ -974,6 +984,16 @@ impl RustampClassicTheme {
                 button: SkinButton::BpmSyncToggle,
             });
             r.push(Self::settings_slider_hit(SkinButton::BpmSlider, s));
+        } else if tab == 7 {
+            // DJ: on/off + compases.
+            r.push(HitRegion {
+                x: sx(8, s),
+                y: sx(74, s),
+                w: sx(SETTINGS_W as i32 - 16, s),
+                h: sx(22, s),
+                button: SkinButton::DjToggle,
+            });
+            r.push(Self::settings_slider_hit(SkinButton::DjBarsSlider, s));
         } else if tab == 6 {
             for i in 0..4 {
                 let (x, y, w, h) = crate::theme::settings_row_hit(i, i % 2 == 0, 8);
@@ -1008,7 +1028,7 @@ impl RustampClassicTheme {
             r.push(Self::settings_slider_hit(SkinButton::TransposeSlider, s));
         }
         let options = match tab {
-            1 | 2 => 2,
+            1 | 2 | 7 => 2,
             4 => 3,
             _ => 0,
         };
@@ -1021,6 +1041,8 @@ impl RustampClassicTheme {
                 h: sx(18, s),
                 button: if tab == 1 {
                     SkinButton::GaplessMode(i == 0)
+                } else if tab == 7 {
+                    SkinButton::DjBassSwap(i == 0)
                 } else if tab == 2 {
                     SkinButton::NormalizeMode(i == 1)
                 } else {
@@ -1082,6 +1104,7 @@ impl Theme for RustampClassicTheme {
             WindowKind::Eq => (su(EQ_W, s), su(EQ_H, s)),
             WindowKind::Settings => (su(SETTINGS_W, s), su(SETTINGS_H, s)),
             WindowKind::Analysis | WindowKind::Lyrics => (su(TOOLS_W, s), su(INFO_H, s)),
+            WindowKind::Dj => (su(TOOLS_W, s), su(DJ_H, s)),
             WindowKind::Tools => (su(TOOLS_PANEL_W, s), su(TOOLS_PANEL_H, s)),
             WindowKind::Speed | WindowKind::Reverse => (su(TOOLS_W, s), su(TOOLS_H, s)),
         }
@@ -1295,6 +1318,17 @@ impl Theme for RustampClassicTheme {
             IconId::Mix,
             false,
             ctx.mix_enabled,
+        );
+        Self::icon_btn(
+            &mut self.resources.icons,
+            &mut img,
+            su(layout::DJ_BTN_X as u32, s),
+            su(mix_y as u32, s),
+            su(layout::TOGGLE_W as u32, s),
+            su(layout::TOGGLE_H as u32, s),
+            IconId::Dj,
+            false,
+            ctx.dj_enabled,
         );
 
         // Fila de herramientas clásicas: Analysis (abre ventana) / Normalize (on-off).
@@ -1877,6 +1911,7 @@ impl Theme for RustampClassicTheme {
             WindowKind::Speed => "Playback Speed",
             WindowKind::Analysis => "Track Info",
             WindowKind::Lyrics => "Lyrics",
+            WindowKind::Dj => "DJ",
             WindowKind::Reverse => "Reverse Playback",
             _ => "Tools",
         };
@@ -1948,7 +1983,7 @@ impl Theme for RustampClassicTheme {
                 draw_buttons(&mut img, row_y, &items);
                 draw_row(&mut img, row_y + btn_h + su(6, s), "Rate", &format!("{:.2}x", ctx.playback_rate));
             }
-            WindowKind::Analysis | WindowKind::Lyrics => {}
+            WindowKind::Analysis | WindowKind::Lyrics | WindowKind::Dj => {}
             WindowKind::Reverse => {
                 draw_buttons(&mut img, row_y, &[("Reverse ON/OFF", ctx.reverse_enabled)]);
                 draw_row(
@@ -2313,7 +2348,7 @@ impl Theme for RustampClassicTheme {
             WindowKind::Eq => Self::eq_hits(scale),
             WindowKind::Settings => Self::settings_hits(self.settings_tab.get(), scale),
             WindowKind::Tools => Self::tools_window_hits(scale),
-            WindowKind::Speed | WindowKind::Analysis | WindowKind::Reverse | WindowKind::Lyrics => {
+            WindowKind::Speed | WindowKind::Analysis | WindowKind::Reverse | WindowKind::Lyrics | WindowKind::Dj => {
                 Self::tool_hits(kind, scale)
             }
         };

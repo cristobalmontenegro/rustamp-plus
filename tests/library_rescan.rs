@@ -57,7 +57,7 @@ fn new_files_are_detected_by_path_presence() {
     let missing = root.join("no-existe.mp3");
     assert!(!missing.exists());
 
-    let mut known: Vec<PathBuf> = vec![existing.clone()];
+    let known: Vec<PathBuf> = vec![existing.clone()];
     let on_disk: Vec<PathBuf> = vec![existing.clone()];
 
     let new_files: Vec<PathBuf> = on_disk

@@ -95,6 +95,9 @@ pub struct AudioDecoder {
     range: Option<(u64, Option<u64>)>,
     /// Descartar lo decodificado antes de este frame (corte exacto).
     skip_until: u64,
+    /// Tras un seek, frames a descartar hasta el punto pedido (symphonia
+    /// se posiciona al principio del paquete que lo contiene).
+    seek_skip: u64,
     /// Para pasar el `ts` de los paquetes a frames: (numer, denom) del time base.
     time_base: Option<(u64, u64)>,
 }
@@ -193,6 +196,7 @@ impl AudioDecoder {
             duration_ms,
             range: None,
             skip_until: 0,
+            seek_skip: 0,
             time_base,
         })
     }
@@ -214,7 +218,8 @@ impl AudioDecoder {
                 ts = ts * d / (n * rate);
             }
         }
-        self.format
+        let seeked = self
+            .format
             .seek(
                 symphonia::core::formats::SeekMode::Accurate,
                 symphonia::core::formats::SeekTo::TimeStamp {
@@ -222,14 +227,37 @@ impl AudioDecoder {
                     track_id: self.track_id,
                 },
             )
-            .map(|_| ())
-            .map_err(DecodeError::Symphonia)
+            .map_err(DecodeError::Symphonia)?;
+        if self.range.is_none() {
+            // Seek exacto a la muestra: descartar desde el inicio del paquete.
+            let diff = seeked.required_ts.saturating_sub(seeked.actual_ts);
+            self.seek_skip = match self.time_base.filter(|(n, d)| *n > 0 && *d > 0) {
+                Some((n, d)) => diff * n * rate / d,
+                None => diff,
+            };
+        }
+        Ok(())
     }
 
     /// Siguiente bloque ya intercalado en f32, recortado a la pista CUE.
     pub fn next_interleaved(&mut self) -> Result<Option<(SignalSpec, Vec<f32>)>, DecodeError> {
         let Some((_, end)) = self.range else {
-            return Ok(self.next_buffer()?.map(|b| (*b.spec(), buffer_to_interleaved_f32(&b))));
+            loop {
+                let skip = self.seek_skip;
+                let Some(b) = self.next_buffer()? else { return Ok(None) };
+                let spec = *b.spec();
+                let samples = buffer_to_interleaved_f32(&b);
+                if skip == 0 {
+                    return Ok(Some((spec, samples)));
+                }
+                let ch = spec.channels.count().max(1);
+                let n = (samples.len() / ch) as u64;
+                let drop = skip.min(n);
+                self.seek_skip -= drop;
+                if drop < n {
+                    return Ok(Some((spec, samples[drop as usize * ch..].to_vec())));
+                }
+            }
         };
         let rate = self.spec.rate.max(1) as u64;
         let time_base = self.time_base;

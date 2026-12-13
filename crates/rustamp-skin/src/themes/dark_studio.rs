@@ -36,6 +36,8 @@ pub const TOOLS_PANEL_W: u32 = 740;
 pub const TOOLS_PANEL_H: u32 = 540;
 /// Alto de la ventana Track Info.
 pub const INFO_H: u32 = 460;
+/// Alto de la ventana DJ.
+pub const DJ_H: u32 = 330;
 
 /// Layout de la ventana Tools (acciones de biblioteca).
 pub mod tools_window {
@@ -129,7 +131,7 @@ mod layout {
     pub const SETTINGS_BTN: i32 = 22;
     /// Fila de iconos a la derecha del transporte (shuffle / repeat / mix / normalize / pitch).
     pub const TOGGLE_ROW_Y: i32 = 122;
-    pub const TOGGLE_ROW_X: i32 = 157;
+    pub const TOGGLE_ROW_X: i32 = 134;
     /// Fila de velocidad (y / +) y pitch.
     pub const SPEED_ROW_Y: i32 = 118;
     /// Fila de herramientas.
@@ -141,7 +143,7 @@ mod layout {
     /// Botones +/− de velocidad.
     pub const SPEED_BTN: i32 = 18;
     /// Velocidad mostrada junto a los botones.
-    pub const SPEED_LABEL_X: i32 = 118;
+    pub const SPEED_LABEL_X: i32 = 54;
     /// Tool row (analysis).
     pub const TOOL_ROW_H: i32 = 18;
     pub const TOOL_BTN_W: i32 = 26;
@@ -566,17 +568,24 @@ impl DarkStudioTheme {
             y: toggle_y,
             w: sx(layout::TOGGLE, s),
             h: sx(layout::TOGGLE, s),
-            button: SkinButton::NormalizeToggle,
+            button: SkinButton::DjToggle,
         });
         r.push(HitRegion {
             x: toggle_x0 + sx(4 * (layout::TOGGLE + 3), s),
             y: toggle_y,
             w: sx(layout::TOGGLE, s),
             h: sx(layout::TOGGLE, s),
-            button: SkinButton::TogglePitchLock,
+            button: SkinButton::NormalizeToggle,
         });
         r.push(HitRegion {
             x: toggle_x0 + sx(5 * (layout::TOGGLE + 3), s),
+            y: toggle_y,
+            w: sx(layout::TOGGLE, s),
+            h: sx(layout::TOGGLE, s),
+            button: SkinButton::TogglePitchLock,
+        });
+        r.push(HitRegion {
+            x: toggle_x0 + sx(6 * (layout::TOGGLE + 3), s),
             y: toggle_y,
             w: sx(layout::TOGGLE, s),
             h: sx(layout::TOGGLE, s),
@@ -994,6 +1003,16 @@ impl DarkStudioTheme {
                 button: SkinButton::BpmSyncToggle,
             });
             r.push(Self::settings_slider_hit(SkinButton::BpmSlider, s));
+        } else if tab == 7 {
+            // DJ: on/off + compases.
+            r.push(HitRegion {
+                x: sx(SETTINGS_W as i32 - layout::PAD - 44, s),
+                y: sx(82, s),
+                w: sx(38, s),
+                h: sx(18, s),
+                button: SkinButton::DjToggle,
+            });
+            r.push(Self::settings_slider_hit(SkinButton::DjBarsSlider, s));
         } else if tab == 6 {
             for i in 0..4 {
                 let (x, y, w, h) = crate::theme::settings_row_hit(i, i % 2 == 0, layout::PAD);
@@ -1029,7 +1048,7 @@ impl DarkStudioTheme {
         }
         // Control segmentado (Normalize: modo; Pitch: calidad).
         let options = match tab {
-            1 | 2 => 2,
+            1 | 2 | 7 => 2,
             4 => 3,
             _ => 0,
         };
@@ -1042,6 +1061,8 @@ impl DarkStudioTheme {
                 h: sx(20, s),
                 button: if tab == 1 {
                     SkinButton::GaplessMode(i == 0)
+                } else if tab == 7 {
+                    SkinButton::DjBassSwap(i == 0)
                 } else if tab == 2 {
                     SkinButton::NormalizeMode(i == 1)
                 } else {
@@ -1093,6 +1114,7 @@ impl Theme for DarkStudioTheme {
             WindowKind::Eq => (su(EQ_W, s), su(EQ_H, s)),
             WindowKind::Settings => (su(SETTINGS_W, s), su(SETTINGS_H, s)),
             WindowKind::Analysis | WindowKind::Lyrics => (su(TOOLS_W, s), su(INFO_H, s)),
+            WindowKind::Dj => (su(TOOLS_W, s), su(DJ_H, s)),
             WindowKind::Tools => (su(TOOLS_PANEL_W, s), su(TOOLS_PANEL_H, s)),
             WindowKind::Speed | WindowKind::Reverse => (su(TOOLS_W, s), su(TOOLS_H, s)),
         }
@@ -1328,7 +1350,26 @@ impl Theme for DarkStudioTheme {
         );
 
         // Normalize (niveles bajo un techo) — on/off.
-        let norm_x = toggle_x0 + 3 * (toggle_size + 3);
+        // DJ (disco) — mezcla con beats alineados, junto a Mix.
+        let dj_x = toggle_x0 + 3 * (toggle_size + 3);
+        Self::rounded_fill(
+            &mut img,
+            su(dj_x as u32, s),
+            su(toggle_y as u32, s),
+            su(toggle_size as u32, s),
+            su(toggle_size as u32, s),
+            su(5, s),
+            if ctx.dj_enabled { ACCENT } else { PANEL2 },
+        );
+        self.resources.icons.blit(
+            &mut img,
+            IconId::Dj,
+            su(dj_x as u32 + 3, s),
+            su(toggle_y as u32 + 3, s),
+            su(icon_sz, s),
+        );
+
+        let norm_x = toggle_x0 + 4 * (toggle_size + 3);
         let norm_bg = if ctx.normalize_enabled { ACCENT } else { PANEL2 };
         Self::rounded_fill(
             &mut img,
@@ -1348,7 +1389,7 @@ impl Theme for DarkStudioTheme {
         );
 
         // Pitch lock (nota: tono constante) — on/off.
-        let pitch_icon_x = toggle_x0 + 4 * (toggle_size + 3);
+        let pitch_icon_x = toggle_x0 + 5 * (toggle_size + 3);
         let pitch_icon_bg = if ctx.pitch_lock { ACCENT } else { PANEL2 };
         Self::rounded_fill(
             &mut img,
@@ -1367,7 +1408,7 @@ impl Theme for DarkStudioTheme {
             su(icon_sz, s),
         );
         // BPM Sync (metrónomo) — on/off; el tempo objetivo va en el tooltip.
-        let bpm_x = toggle_x0 + 5 * (toggle_size + 3);
+        let bpm_x = toggle_x0 + 6 * (toggle_size + 3);
         Self::rounded_fill(
             &mut img,
             su(bpm_x as u32, s),
@@ -2018,6 +2059,7 @@ impl Theme for DarkStudioTheme {
             WindowKind::Speed => "Playback Speed",
             WindowKind::Analysis => "Track Info",
             WindowKind::Lyrics => "Lyrics",
+            WindowKind::Dj => "DJ",
             WindowKind::Reverse => "Reverse Playback",
             _ => "Tools",
         };
@@ -2542,7 +2584,7 @@ impl Theme for DarkStudioTheme {
             WindowKind::Eq => Self::eq_hits(scale),
             WindowKind::Settings => Self::settings_hits(self.settings_tab.get(), scale),
             WindowKind::Tools => Self::tools_window_hits(scale),
-            WindowKind::Speed | WindowKind::Analysis | WindowKind::Reverse | WindowKind::Lyrics => {
+            WindowKind::Speed | WindowKind::Analysis | WindowKind::Reverse | WindowKind::Lyrics | WindowKind::Dj => {
                 Self::tool_hits(kind, scale)
             }
         };

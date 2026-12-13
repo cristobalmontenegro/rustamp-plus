@@ -51,6 +51,21 @@ pub fn detect_bpm(samples: &[f32], sample_rate: u32) -> Option<f64> {
 /// Como `detect_bpm`, y además la confianza (0–1): la autocorrelación
 /// normalizada del pulso elegido. >0.5 pulso muy claro, <0.2 dudoso.
 pub fn detect_bpm_confidence(samples: &[f32], sample_rate: u32) -> Option<(f64, f64)> {
+    let onset = onset_envelope(samples, sample_rate)?;
+    detect_bpm_from_env(&onset.env, onset.fps)
+}
+
+/// Envolvente de ataques de una señal mono (flujo espectral, sin la media
+/// local) y la de graves (< ~150 Hz), a `fps` cuadros por segundo. El cuadro
+/// `i` está centrado en `i / fps + offset_s`.
+pub struct OnsetEnvelope {
+    pub env: Vec<f64>,
+    pub low: Vec<f64>,
+    pub fps: f64,
+    pub offset_s: f64,
+}
+
+pub fn onset_envelope(samples: &[f32], sample_rate: u32) -> Option<OnsetEnvelope> {
     use rustfft::{FftPlanner, num_complex::Complex};
     if sample_rate == 0 || samples.len() < sample_rate as usize * 4 {
         return None;
@@ -68,9 +83,12 @@ pub fn detect_bpm_confidence(samples: &[f32], sample_rate: u32) -> Option<(f64, 
         .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / BPM_WIN as f32).cos())
         .collect();
     let bins = BPM_WIN / 2;
+    // Graves: bins por debajo de ~150 Hz (bombo, bajo).
+    let low_bins = ((150.0 * BPM_WIN as f64 / rate).round() as usize).clamp(2, bins);
     let mut prev = vec![0f32; bins];
     let mut buf = vec![Complex::new(0f32, 0f32); BPM_WIN];
     let mut flux = Vec::with_capacity(x.len() / BPM_HOP + 1);
+    let mut low_flux = Vec::with_capacity(x.len() / BPM_HOP + 1);
     let mut pos = 0;
     while pos + BPM_WIN <= x.len() {
         for i in 0..BPM_WIN {
@@ -78,15 +96,20 @@ pub fn detect_bpm_confidence(samples: &[f32], sample_rate: u32) -> Option<(f64, 
         }
         fft.process(&mut buf);
         let mut sum = 0f32;
+        let mut low = 0f32;
         for b in 1..bins {
             let mag = (1.0 + 100.0 * buf[b].norm()).ln();
             let d = mag - prev[b];
             if d > 0.0 {
                 sum += d;
+                if b < low_bins {
+                    low += d;
+                }
             }
             prev[b] = mag;
         }
         flux.push(sum);
+        low_flux.push(low);
         pos += BPM_HOP;
     }
     let fps = rate / BPM_HOP as f64;
@@ -95,18 +118,32 @@ pub fn detect_bpm_confidence(samples: &[f32], sample_rate: u32) -> Option<(f64, 
     }
     // 3) Quitar la media local (~0.5 s) y rectificar.
     let half = (fps * 0.25) as usize;
-    let mut prefix = vec![0f64; flux.len() + 1];
-    for (i, v) in flux.iter().enumerate() {
-        prefix[i + 1] = prefix[i] + *v as f64;
-    }
-    let env: Vec<f64> = (0..flux.len())
-        .map(|i| {
-            let a = i.saturating_sub(half);
-            let b = (i + half + 1).min(flux.len());
-            let mean = (prefix[b] - prefix[a]) / (b - a) as f64;
-            (flux[i] as f64 - mean).max(0.0)
-        })
-        .collect();
+    let detrend = |flux: &[f32]| -> Vec<f64> {
+        let mut prefix = vec![0f64; flux.len() + 1];
+        for (i, v) in flux.iter().enumerate() {
+            prefix[i + 1] = prefix[i] + *v as f64;
+        }
+        (0..flux.len())
+            .map(|i| {
+                let a = i.saturating_sub(half);
+                let b = (i + half + 1).min(flux.len());
+                let mean = (prefix[b] - prefix[a]) / (b - a) as f64;
+                (flux[i] as f64 - mean).max(0.0)
+            })
+            .collect()
+    };
+    Some(OnsetEnvelope {
+        env: detrend(&flux),
+        low: detrend(&low_flux),
+        fps,
+        // Un ataque sube el flujo cuando entra en la parte ancha de la
+        // ventana de Hann: medido con clics, el pico cae a ~0.83 ventanas.
+        offset_s: 0.83 * BPM_WIN as f64 / rate,
+    })
+}
+
+/// Tempo (y confianza) a partir de la envolvente de ataques.
+pub fn detect_bpm_from_env(env: &[f64], fps: f64) -> Option<(f64, f64)> {
     // 4) Autocorrelación normalizada en el rango de lags útil.
     let n = env.len();
     let min_lag = (60.0 * fps / 240.0).floor() as usize;

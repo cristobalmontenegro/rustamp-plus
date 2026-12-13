@@ -68,10 +68,59 @@ pub struct FullAnalysis {
     pub decode_errors: u32,
     /// El archivo terminó antes de lo que anunciaba su cabecera.
     pub truncated: bool,
+    // --- Rejilla de beats (modo DJ) ---
+    /// Versión de la rejilla (0 = no calculada; ver `beats::BEAT_VERSION`).
+    pub beat_version: u32,
+    /// Pulsos en ms desde el inicio de la pista.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub beats_ms: Vec<u32>,
+    /// Índice (0–3) del primer pulso que es tiempo fuerte.
+    pub downbeat: u8,
+    /// 0–1: fiabilidad de la rejilla.
+    pub beat_confidence: Option<f64>,
+    /// Entrada de mezcla automática (s): primer tiempo fuerte con música.
+    pub mix_in_s: Option<f64>,
+    /// Salida automática (s): la mezcla debe haber terminado aquí.
+    pub mix_out_s: Option<f64>,
+    /// Forma de onda resumida para Track Info: pico 0–255 cada
+    /// `1 / WAVE_PER_S` s.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wave: Vec<u8>,
+}
+
+/// Puntos por segundo de `FullAnalysis::wave`.
+pub const WAVE_PER_S: f64 = 8.0;
+
+/// Picos de `mono` (a `rate` Hz) en tramos de 1/`WAVE_PER_S` s, 0–255
+/// (lineal: se ven las partes suaves y los cortes).
+fn wave_summary(mono: &[f32], rate: f64) -> Vec<u8> {
+    let step = ((rate / WAVE_PER_S).round() as usize).max(1);
+    let peaks: Vec<f32> = mono.chunks(step).map(|c| c.iter().fold(0.0f32, |m, v| m.max(v.abs()))).collect();
+    let top = peaks.iter().copied().fold(1e-6f32, f32::max);
+    peaks.iter().map(|p| ((p / top) * 255.0).round() as u8).collect()
 }
 
 impl FullAnalysis {
+    pub fn apply_beat_grid(&mut self, grid: &crate::beats::BeatGrid) {
+        self.beat_version = crate::beats::BEAT_VERSION;
+        self.beats_ms = grid.beats.iter().map(|b| (b.max(0.0) * 1000.0).round() as u32).collect();
+        self.downbeat = grid.downbeat as u8;
+        self.beat_confidence = Some(round2(grid.confidence));
+        self.mix_in_s = grid.mix_in_s.map(|v| (v * 1000.0).round() / 1000.0);
+        self.mix_out_s = grid.mix_out_s.map(|v| (v * 1000.0).round() / 1000.0);
+    }
+
     /// Resumen del estado del archivo en una palabra o frase corta.
+    /// ¿Tiene rejilla de beats al día?
+    pub fn has_beat_grid(&self) -> bool {
+        self.beat_version == crate::beats::BEAT_VERSION && self.beats_ms.len() >= 8 && !self.wave.is_empty()
+    }
+
+    /// Pulsos en segundos.
+    pub fn beats_s(&self) -> Vec<f64> {
+        self.beats_ms.iter().map(|&ms| ms as f64 / 1000.0).collect()
+    }
+
     pub fn status(&self) -> String {
         let mut issues = Vec::new();
         if self.decode_errors > 0 {
@@ -292,10 +341,17 @@ pub fn analyze_full(path: &Path) -> Result<FullAnalysis> {
         }
     }
     let work_rate = rate as f64 / factor as f64;
-    if let Some((bpm, conf)) = crate::audio::detect_bpm_confidence(&mono, work_rate.round() as u32) {
-        out.bpm = Some(round1(bpm));
-        out.bpm_confidence = Some(round2(conf));
+    if let Some(onset) = crate::audio::onset_envelope(&mono, work_rate.round() as u32) {
+        if let Some((bpm, conf)) = crate::audio::detect_bpm_from_env(&onset.env, onset.fps) {
+            out.bpm = Some(round1(bpm));
+            out.bpm_confidence = Some(round2(conf));
+            // Los tiempos de `mono` son los de la pista (mismo origen).
+            if let Some(grid) = crate::beats::beat_grid_from_env(&onset, bpm, conf) {
+                out.apply_beat_grid(&grid);
+            }
+        }
     }
+    out.wave = wave_summary(&mono, work_rate);
     if let Some((key, camelot, conf)) = detect_key(&mono, work_rate) {
         out.key = Some(key);
         out.camelot = Some(camelot);

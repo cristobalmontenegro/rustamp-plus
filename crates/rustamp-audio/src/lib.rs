@@ -8,7 +8,7 @@ pub mod google_drive;
 pub mod remote_cache;
 pub mod spectrum;
 
-pub use engine::{AudioEngine, AudioEngineHandle, SeekResult};
+pub use engine::{render_dj_mix, AudioEngine, AudioEngineHandle, DjRender, DjSolo, SeekResult};
 pub use google_drive::{
     download_drive_file, download_drive_file_to_path, file_id_from_location_url,
     list_folder_audio, parse_drive_url, resolve_drive_url, DriveAudioEntry, DriveError,

@@ -174,6 +174,12 @@ pub struct ThemeContext<'a> {
     pub stretch_quality: u8,
     /// Tonalidad Camelot de la pista actual (si se analizó).
     pub current_camelot: Option<&'a str>,
+    /// Modo DJ.
+    pub dj_enabled: bool,
+    pub dj_bars: u32,
+    pub dj_bass_swap: bool,
+    /// Estado de la próxima mezcla DJ (texto corto).
+    pub dj_status: &'a str,
 }
 
 /// Fila ON/OFF de las pestañas de Settings: (sección, texto, encendido).
@@ -184,15 +190,16 @@ pub fn settings_toggle(ctx: &ThemeContext<'_>) -> Option<(&'static str, &'static
         3 => Some(("BPM Sync", "Enabled", ctx.bpm_sync_enabled)),
         4 => Some(("Pitch", "Keep pitch when changing speed", ctx.pitch_lock)),
         5 => Some(("Lyrics", "Search online (LRCLIB)", ctx.lyrics_online)),
+        7 => Some(("DJ mode", "Mix with the beats lined up", ctx.dj_enabled)),
         _ => None,
     }
 }
 
 /// Pestañas de Settings (las mismas en todos los temas).
-pub const SETTINGS_TABS: [&str; 7] = ["Appearance", "Mix", "Normalize", "BPM Sync", "Pitch", "Lyrics", "Scrobble"];
+pub const SETTINGS_TABS: [&str; 8] = ["Appearance", "Mix", "Normalize", "BPM Sync", "Pitch", "Lyrics", "Scrobble", "DJ"];
 /// Paso y ancho (lógicos) de las pestañas de Settings.
-pub const SETTINGS_TAB_STEP: i32 = 61;
-pub const SETTINGS_TAB_W: i32 = 58;
+pub const SETTINGS_TAB_STEP: i32 = 53;
+pub const SETTINGS_TAB_W: i32 = 51;
 
 /// Lo que muestra la pestaña Scrobble (lo prepara la app).
 #[derive(Debug, Clone, Default)]
@@ -282,6 +289,7 @@ pub fn settings_slider_title(tab: usize) -> &'static str {
         2 => "Target loudness",
         3 => "Target tempo",
         5 => "Automatic .lrc files",
+        7 => "Mix length",
         _ => "Transpose",
     }
 }
@@ -328,6 +336,11 @@ pub fn settings_segmented(ctx: &ThemeContext<'_>) -> Option<SettingsSegmented> {
             label: "Mode",
             options: &["Track", "Album"],
             selected: usize::from(ctx.normalize_album),
+        }),
+        7 => Some(SettingsSegmented {
+            label: "Bass",
+            options: &["Swap halfway", "Fade together"],
+            selected: usize::from(!ctx.dj_bass_swap),
         }),
         4 => Some(SettingsSegmented {
             label: "Quality",
@@ -553,6 +566,32 @@ pub fn settings_slider(ctx: &ThemeContext<'_>) -> Option<SettingsSlider> {
                     .map(|&v| ((v as f64 + 12.0) / 24.0, if v > 0 { format!("+{v}") } else { v.to_string() }))
                     .collect(),
                 hints: [key, quality.into()],
+            })
+        }
+        7 => {
+            let bars = ctx.dj_bars;
+            let idx = rustamp_core::dj::DJ_BARS.iter().position(|b| *b == bars).unwrap_or(1);
+            let n = rustamp_core::dj::DJ_BARS.len() - 1;
+            let secs = match ctx.current_bpm.filter(|b| *b > 0.0) {
+                Some(bpm) => format!(" (~{:.0} s)", bars as f64 * 4.0 * 60.0 / (bpm * ctx.playback_rate.max(0.1))),
+                None => String::new(),
+            };
+            Some(SettingsSlider {
+                value: format!("{bars} bars{secs}"),
+                ratio: idx as f64 / n as f64,
+                ticks: rustamp_core::dj::DJ_BARS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| (i as f64 / n as f64, b.to_string()))
+                    .collect(),
+                hints: [
+                    if ctx.dj_status.is_empty() {
+                        "Needs Mix ON · cue points: Track Info".into()
+                    } else {
+                        ctx.dj_status.to_string()
+                    },
+                    "Starts on a downbeat, tempo and phase matched".into(),
+                ],
             })
         }
         _ => None,

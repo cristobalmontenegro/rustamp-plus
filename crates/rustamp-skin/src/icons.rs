@@ -38,6 +38,8 @@ pub enum IconId {
     Lyrics,
     PlaylistIcon,
     Tools,
+    /// Disco con brazo: modo DJ (mezcla con beats alineados).
+    Dj,
 }
 
 impl IconId {
@@ -68,6 +70,7 @@ impl IconId {
             IconId::Lyrics => include_str!("../assets/icons/lyrics.svg"),
             IconId::PlaylistIcon => include_str!("../assets/icons/playlist.svg"),
             IconId::Tools => include_str!("../assets/icons/tools.svg"),
+            IconId::Dj => include_str!("../assets/icons/dj.svg"),
         }
     }
 }

@@ -44,3 +44,7 @@ path = "../../tests/pitch_lock.rs"
 [[test]]
 name = "library_rescan"
 path = "../../tests/library_rescan.rs"
+
+[[test]]
+name = "dj_mix"
+path = "../../tests/dj_mix.rs"

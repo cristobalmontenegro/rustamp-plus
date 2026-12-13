@@ -41,6 +41,14 @@ así el dock deja de mostrar una rueda dentada. Para rehacerlo o quitarlo:
   por defecto, Settings → Scrobble), teclas multimedia, y todo se recuerda al
   cerrar. Formatos: MP3, FLAC, WAV, OGG, Opus, AAC/M4A, WavPack, APE, AIFF
   (WMA si hay ffmpeg instalado).
+- **Modo DJ** (icono del disco junto a Mix, o Settings → DJ): las mezclas
+  caen con los beats alineados. Analiza la rejilla de pulsos y los tiempos
+  fuertes, iguala el tempo de la siguiente pista, la hace entrar en un tiempo
+  fuerte y mezcla 4, 8, 16 o 32 compases con intercambio de graves opcional.
+  La ventana DJ (se abre al activarlo) muestra la forma de onda con los
+  compases de esta pista y de la siguiente: clic o arrastre para elegir dónde
+  entra la siguiente y dónde empieza la mezcla. Si la rejilla no es fiable
+  hace una mezcla normal y lo dice.
 - **Letras** (botón junto a ⓘ, Alt+L): sincronizadas si hay `.lrc` o
   etiqueta SYLT; también texto simple (USLT). Búsqueda en LRCLIB solo si
   activas *Online*. Clic en una línea para ir a ese momento, barra de desfase

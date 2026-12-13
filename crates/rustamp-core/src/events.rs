@@ -63,6 +63,9 @@ pub enum PlayerCommand {
     SetTranspose(f32),
     /// Calidad del time-stretch: 0 rápida, 1 normal, 2 alta.
     SetStretchQuality(u8),
+    /// Modo DJ: próxima mezcla con los beats alineados (`None` = mezcla
+    /// normal).
+    SetDjPlan(Option<crate::dj::DjPlan>),
 }
 
 #[derive(Debug, Clone)]
@@ -77,4 +80,7 @@ pub enum PlaybackEvent {
     PositionMs(u64),
     Spectrum(Vec<f32>),
     Error(String),
+    /// Empezó una mezcla DJ: la entrante suena a `rate` (antes del
+    /// `TrackChanged` de la entrante).
+    DjMixStarted { rate: f64 },
 }
