@@ -2,7 +2,14 @@
 
 Las notas completas de cada versión están en `docs/release-notes/`.
 
-## 0.5.0 — 2026-12-12
+## 0.5.1 — 2026-12-13
+
+- Primera versión publicada de la serie 0.5 (0.5.0 no se publicó): incluye
+  todo lo de abajo.
+- Repositorio público. Licencias revisadas (docs/LICENCIAS.md); el código
+  fuente de LAME va adjunto a cada release.
+
+## 0.5.0 — 2026-12-12 (no publicada)
 
 - Tools → Convertir: también MP3 (LAME), Ogg Vorbis y Opus, con calidades;
   incluidos en el programa, sin instalar nada.
